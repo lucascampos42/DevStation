@@ -1,0 +1,8 @@
+//! Módulos do DevStation.
+
+pub(crate) mod docker;
+pub(crate) mod history;
+pub(crate) mod monitor;
+pub(crate) mod repos;
+pub(crate) mod system;
+pub(crate) mod tools;

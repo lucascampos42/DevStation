@@ -1,0 +1,43 @@
+mod app;
+mod format;
+mod modules;
+mod proc;
+mod settings;
+mod theme;
+mod ui;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let settings = settings::Settings::load();
+    let theme = app::theme_preference(&settings.theme);
+    let size = settings.window.unwrap_or([1280.0, 820.0]);
+
+    // Mesmo nome do arquivo .desktop, para o Wayland achar o ícone.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_min_inner_size([900.0, 600.0])
+        .with_title("DevStation")
+        .with_app_id("devstation");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+        "../assets/icons/hicolor/256x256/apps/devstation.png"
+    )) {
+        viewport = viewport.with_icon(icon);
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "DevStation",
+        options,
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(theme);
+            theme::apply_palette(&cc.egui_ctx, theme::resolve(&cc.egui_ctx, theme));
+            Ok(Box::new(app::App::new(cc, settings)))
+        }),
+    )
+}

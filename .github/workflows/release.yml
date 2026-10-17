@@ -1,0 +1,39 @@
+name: Release
+
+# Rode com: git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    needs: ci
+    runs-on: ubuntu-22.04 # glibc mais antiga: roda em mais distros
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - run: cargo build --release --locked
+      - name: tar.gz
+        run: |
+          dir=devstation-linux-x86_64
+          mkdir -p "$dir/packaging/linux" "$dir/assets"
+          cp target/release/devstation LICENSE README.md "$dir/"
+          cp packaging/linux/* "$dir/packaging/linux/"
+          cp -r assets/icons "$dir/assets/"
+          tar czf "$dir.tar.gz" "$dir"
+      - name: Publicar no release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: devstation-linux-x86_64.tar.gz
+          generate_release_notes: true

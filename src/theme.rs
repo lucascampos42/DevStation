@@ -1,0 +1,311 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use egui::style::ScrollStyle;
+use egui::{
+    Color32, Context, FontData, FontFamily, FontId, FontInsert, FontPriority, InsertFontFamily,
+    Stroke, TextStyle, Theme, ThemePreference, Visuals,
+};
+
+const DARK: Palette = Palette {
+    bg: Color32::from_rgb(0x0f, 0x11, 0x15),
+    panel: Color32::from_rgb(0x0b, 0x0d, 0x10),
+    raised: Color32::from_rgb(0x17, 0x1a, 0x21),
+    hover: Color32::from_rgb(0x1e, 0x22, 0x2b),
+    hairline: Color32::from_rgb(0x22, 0x27, 0x30),
+    text: Color32::from_rgb(0xec, 0xee, 0xf2),
+    dim: Color32::from_rgb(0x9c, 0xa3, 0xaf),
+    // ≥ 5:1 sobre `panel` e `bg`: o texto pequeno precisa passar no AA.
+    faint: Color32::from_rgb(0x82, 0x8a, 0x98),
+    accent: Color32::from_rgb(0x8b, 0x8f, 0xfb),
+    accent_soft: Color32::from_rgba_premultiplied(0x19, 0x1a, 0x2d, 0x2e),
+    danger: Color32::from_rgb(0xf0, 0x71, 0x6a),
+};
+
+const LIGHT: Palette = Palette {
+    bg: Color32::from_rgb(0xf4, 0xf5, 0xf7),
+    panel: Color32::from_rgb(0xec, 0xee, 0xf2),
+    raised: Color32::from_rgb(0xff, 0xff, 0xff),
+    hover: Color32::from_rgb(0xe6, 0xe8, 0xed),
+    hairline: Color32::from_rgb(0xd9, 0xdb, 0xe2),
+    text: Color32::from_rgb(0x19, 0x1b, 0x22),
+    dim: Color32::from_rgb(0x4e, 0x55, 0x61),
+    faint: Color32::from_rgb(0x5f, 0x66, 0x73),
+    accent: Color32::from_rgb(0x5a, 0x5e, 0xd6),
+    accent_soft: Color32::from_rgba_premultiplied(0x09, 0x09, 0x16, 0x1a),
+    danger: Color32::from_rgb(0xc1, 0x40, 0x3a),
+};
+
+struct Palette {
+    bg: Color32,
+    panel: Color32,
+    raised: Color32,
+    hover: Color32,
+    hairline: Color32,
+    text: Color32,
+    dim: Color32,
+    faint: Color32,
+    accent: Color32,
+    accent_soft: Color32,
+    danger: Color32,
+}
+
+static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static HAS_DISPLAY: AtomicBool = AtomicBool::new(false);
+
+fn palette() -> &'static Palette {
+    if LIGHT_MODE.load(Ordering::Relaxed) {
+        &LIGHT
+    } else {
+        &DARK
+    }
+}
+
+pub fn is_light() -> bool {
+    LIGHT_MODE.load(Ordering::Relaxed)
+}
+
+pub fn bg() -> Color32 {
+    palette().bg
+}
+pub fn panel() -> Color32 {
+    palette().panel
+}
+pub fn raised() -> Color32 {
+    palette().raised
+}
+pub fn hover() -> Color32 {
+    palette().hover
+}
+pub fn hairline() -> Color32 {
+    palette().hairline
+}
+pub fn text() -> Color32 {
+    palette().text
+}
+pub fn dim() -> Color32 {
+    palette().dim
+}
+pub fn faint() -> Color32 {
+    palette().faint
+}
+pub fn accent() -> Color32 {
+    palette().accent
+}
+pub fn accent_soft() -> Color32 {
+    palette().accent_soft
+}
+pub fn danger() -> Color32 {
+    palette().danger
+}
+
+pub fn ui(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+pub fn display(size: f32) -> FontId {
+    let family = if HAS_DISPLAY.load(Ordering::Relaxed) {
+        FontFamily::Name("display".into())
+    } else {
+        FontFamily::Proportional
+    };
+    FontId::new(size, family)
+}
+
+/// Resolves the user's preference into the concrete light/dark choice.
+pub fn resolve(ctx: &Context, preference: ThemePreference) -> bool {
+    match preference {
+        ThemePreference::Light => true,
+        ThemePreference::Dark => false,
+        ThemePreference::System => match ctx.system_theme() {
+            Some(theme) => theme == Theme::Light,
+            // winit has no theme on most Linux desktops; ask GNOME once.
+            None => system_is_light(),
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn system_is_light() -> bool {
+    let read = |key: &str| {
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", key])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).to_lowercase())
+    };
+    if let Some(scheme) = read("color-scheme") {
+        if scheme.contains("dark") {
+            return false;
+        }
+        if scheme.contains("light") {
+            return true;
+        }
+    }
+    read("gtk-theme")
+        .map(|theme| !theme.contains("dark"))
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_is_light() -> bool {
+    false
+}
+
+/// Usa as fontes do próprio sistema (Linux, macOS ou Windows) quando existem;
+/// sem elas, o app cai nas fontes embutidas do egui e continua abrindo.
+pub fn apply(ctx: &Context) {
+    let has_display = insert_font(
+        ctx,
+        "display",
+        &[
+            "/usr/share/fonts/TTF/Inter-SemiBold.ttf",
+            "/usr/share/fonts/inter/Inter-SemiBold.ttf",
+            "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
+            "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "C:/Windows/Fonts/seguisb.ttf",
+        ],
+        FontFamily::Name("display".into()),
+    );
+    HAS_DISPLAY.store(has_display, Ordering::Relaxed);
+
+    insert_font(
+        ctx,
+        "ui-sans",
+        &[
+            "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+            "/usr/share/fonts/TTF/Inter-Regular.ttf",
+            "/usr/share/fonts/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:/Windows/Fonts/segoeui.ttf",
+        ],
+        FontFamily::Proportional,
+    );
+    insert_font(
+        ctx,
+        "ui-mono",
+        &[
+            "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+            "C:/Windows/Fonts/CascadiaMono.ttf",
+            "C:/Windows/Fonts/consola.ttf",
+        ],
+        FontFamily::Monospace,
+    );
+}
+
+/// Applies the light or dark palette to the active egui styles.
+pub fn apply_palette(ctx: &Context, light: bool) {
+    LIGHT_MODE.store(light, Ordering::Relaxed);
+
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Heading, display(24.0)),
+            (TextStyle::Body, ui(15.0)),
+            (TextStyle::Button, ui(13.5)),
+            (TextStyle::Small, ui(12.0)),
+            (TextStyle::Monospace, mono(12.5)),
+        ]
+        .into();
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(11.0, 6.0);
+        style.spacing.interact_size.y = 26.0;
+        style.spacing.scroll = ScrollStyle::thin();
+        style.animation_time = 0.12;
+
+        let mut visuals = if light {
+            Visuals::light()
+        } else {
+            Visuals::dark()
+        };
+        visuals.override_text_color = Some(text());
+        visuals.panel_fill = bg();
+        visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        visuals.window_fill = raised();
+        visuals.window_stroke = Stroke::new(1.0, hairline());
+        visuals.window_corner_radius = 14.into();
+        let shadow_alpha = if light { 40 } else { 110 };
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 10],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha / 2),
+        };
+        visuals.menu_corner_radius = 10.into();
+        visuals.extreme_bg_color = panel();
+        visuals.faint_bg_color = raised();
+        visuals.hyperlink_color = accent();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+            accent().r(),
+            accent().g(),
+            accent().b(),
+            if light { 40 } else { 60 },
+        );
+        visuals.selection.stroke = Stroke::new(1.0, accent());
+
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.bg_fill = panel();
+        widgets.noninteractive.weak_bg_fill = panel();
+        widgets.noninteractive.bg_stroke = Stroke::new(1.0, hairline());
+        widgets.noninteractive.fg_stroke = Stroke::new(1.0, dim());
+        widgets.noninteractive.corner_radius = 9.into();
+
+        widgets.inactive.bg_fill = raised();
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.inactive.fg_stroke = Stroke::new(1.0, text());
+        widgets.inactive.corner_radius = 9.into();
+
+        for widget in [&mut widgets.hovered, &mut widgets.active] {
+            widget.bg_fill = hover();
+            widget.weak_bg_fill = hover();
+            widget.bg_stroke = Stroke::new(1.0, hairline());
+            widget.fg_stroke = Stroke::new(1.0, text());
+            widget.corner_radius = 9.into();
+        }
+
+        widgets.open.bg_fill = hover();
+        widgets.open.weak_bg_fill = hover();
+        widgets.open.bg_stroke = Stroke::new(1.0, hairline());
+        widgets.open.fg_stroke = Stroke::new(1.0, text());
+        widgets.open.corner_radius = 9.into();
+
+        style.visuals = visuals;
+    });
+}
+
+fn insert_font(ctx: &Context, name: &str, candidates: &[&str], family: FontFamily) -> bool {
+    for path in candidates {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        ctx.add_font(FontInsert {
+            name: name.to_string(),
+            data: FontData::from_owned(bytes),
+            families: vec![InsertFontFamily {
+                family,
+                priority: FontPriority::Highest,
+            }],
+        });
+        return true;
+    }
+    false
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DevStation
+GenericName=Central do ambiente de desenvolvimento
+Comment=Monitor, Docker, atualizações, repositórios e ferramentas em uma janela só
+Exec=devstation
+Icon=devstation
+Terminal=false
+Categories=Development;System;
+Keywords=desenvolvimento;docker;git;monitor;sistema;dev;
+StartupWMClass=devstation

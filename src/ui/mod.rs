@@ -1,0 +1,5 @@
+//! Interface: cada arquivo desenha uma parte da janela.
+
+pub(crate) mod modals;
+pub(crate) mod shell;
+pub(crate) mod widgets;
