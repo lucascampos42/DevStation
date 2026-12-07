@@ -19,7 +19,7 @@ jobs:
     needs: ci
     runs-on: ubuntu-22.04 # glibc mais antiga: roda em mais distros
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
@@ -33,7 +33,7 @@ jobs:
           cp -r assets/icons "$dir/assets/"
           tar czf "$dir.tar.gz" "$dir"
       - name: Publicar no release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: devstation-linux-x86_64.tar.gz
           generate_release_notes: true
