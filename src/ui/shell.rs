@@ -7,7 +7,7 @@ use egui::{
 
 use crate::app::{App, Module};
 use crate::theme;
-use crate::ui::widgets::pill;
+use crate::ui::widgets::{kbd_chip, pill};
 
 /// Versão do Cargo.toml, ex.: "v0.1.0".
 pub(crate) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -21,6 +21,8 @@ impl App {
         } else {
             COLLAPSED
         };
+        let show_labels = self.rail_expanded;
+        let label_alpha = 1.0;
         let inner = width - 24.0;
         egui::Panel::left("rail")
             .exact_size(width)
@@ -28,9 +30,9 @@ impl App {
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(12.0);
-                    brand(ui, self.rail_expanded, inner);
+                    brand(ui, show_labels, label_alpha, inner);
                     ui.add_space(10.0);
-                    if rail_toggle(ui, self.rail_expanded, inner).clicked() {
+                    if rail_toggle(ui, show_labels, label_alpha, inner).clicked() {
                         self.rail_expanded = !self.rail_expanded;
                     }
                     ui.add_space(12.0);
@@ -51,7 +53,8 @@ impl App {
                             module,
                             index,
                             self.module == module,
-                            self.rail_expanded,
+                            show_labels,
+                            label_alpha,
                             inner,
                         )
                         .clicked()
@@ -61,6 +64,12 @@ impl App {
                         ui.add_space(6.0);
                     }
                 });
+                let rect = ui.max_rect();
+                ui.painter().vline(
+                    rect.right(),
+                    rect.y_range(),
+                    Stroke::new(1.0, theme::hairline()),
+                );
             });
     }
 
@@ -69,6 +78,8 @@ impl App {
             .exact_size(60.0)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
+                let panel_rect = ui.max_rect();
+                let mut left_end = panel_rect.left() + 20.0;
                 ui.horizontal_centered(|ui| {
                     ui.add_space(20.0);
                     ui.label(
@@ -82,6 +93,7 @@ impl App {
                             .font(theme::ui(12.5))
                             .color(theme::faint()),
                     );
+                    left_end = ui.next_widget_position().x;
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(20.0);
@@ -90,8 +102,8 @@ impl App {
                             ctx.set_theme(self.theme);
                             theme::apply_palette(&ctx, theme::resolve(&ctx, self.theme));
                         }
-                        ui.add_space(10.0);
                         if self.module == Module::Monitor {
+                            ui.add_space(10.0);
                             let cores = self.monitor.core_count();
                             let label = if cores == 0 {
                                 "—".to_string()
@@ -103,10 +115,35 @@ impl App {
                     });
                 });
 
-                let rect = ui.max_rect();
+                let right_reserve = if self.module == Module::Monitor {
+                    230.0
+                } else {
+                    140.0
+                };
+                let max_w = (panel_rect.right() - right_reserve - left_end - 24.0).max(160.0);
+                let trigger_w = (panel_rect.width() * 0.34).clamp(220.0, 380.0).min(max_w);
+                let min_cx = left_end + 16.0 + trigger_w * 0.5;
+                let max_cx = (panel_rect.right() - right_reserve - trigger_w * 0.5).max(min_cx);
+                let cx = panel_rect.center().x.clamp(min_cx, max_cx);
+                let trigger_rect = egui::Rect::from_center_size(
+                    egui::pos2(cx, panel_rect.center().y),
+                    egui::vec2(trigger_w, 34.0),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(trigger_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        if palette_trigger(ui, trigger_w).clicked() {
+                            self.palette_open = true;
+                            self.palette_focus = true;
+                        }
+                    },
+                );
+
                 ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom(),
+                    panel_rect.x_range(),
+                    panel_rect.bottom(),
                     Stroke::new(1.0, theme::hairline()),
                 );
             });
@@ -166,15 +203,31 @@ impl App {
     pub(crate) fn content_panel(&mut self, ui: &mut Ui) {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::ZERO))
-            .show(ui, |ui| match self.module {
-                Module::Monitor => self.monitor.ui(ui),
-                Module::Docker => self.docker.ui(ui),
-                Module::System => {
-                    system_page(ui, &mut self.system, &mut self.tools, &mut self.system_tab);
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                // Luz ambiente discreta no canto superior esquerdo para dar profundidade ao palco.
+                let glow =
+                    theme::accent().gamma_multiply(if theme::is_light() { 0.03 } else { 0.045 });
+                ui.painter().circle_filled(
+                    egui::pos2(rect.left() + 80.0, rect.top() + 20.0),
+                    260.0,
+                    glow.gamma_multiply(0.4),
+                );
+                ui.painter().circle_filled(
+                    egui::pos2(rect.left() + 80.0, rect.top() + 20.0),
+                    140.0,
+                    glow.gamma_multiply(0.6),
+                );
+                match self.module {
+                    Module::Monitor => self.monitor.ui(ui),
+                    Module::Docker => self.docker.ui(ui),
+                    Module::System => {
+                        system_page(ui, &mut self.system, &mut self.tools, &mut self.system_tab);
+                    }
+                    Module::Repos => self.repos.ui(ui),
+                    Module::GitHub => self.repos.github.ui(ui),
+                    Module::History => self.history.ui(ui),
                 }
-                Module::Repos => self.repos.ui(ui),
-                Module::GitHub => self.repos.github.ui(ui),
-                Module::History => self.history.ui(ui),
             });
     }
 }
@@ -208,7 +261,7 @@ fn system_page(
 }
 
 /// Marca do app no topo do rail: um quadrado na cor de destaque com a inicial.
-fn brand(ui: &mut Ui, expanded: bool, width: f32) {
+fn brand(ui: &mut Ui, expanded: bool, alpha: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
     let icon = if expanded {
         egui::Rect::from_min_size(rect.min, egui::vec2(32.0, 32.0))
@@ -216,6 +269,12 @@ fn brand(ui: &mut Ui, expanded: bool, width: f32) {
         egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0))
     };
     ui.painter().rect_filled(icon, 9.0, theme::accent_soft());
+    ui.painter().rect_stroke(
+        icon,
+        9.0,
+        Stroke::new(1.0, theme::accent().gamma_multiply(0.25)),
+        StrokeKind::Inside,
+    );
     ui.painter().text(
         icon.center(),
         egui::Align2::CENTER_CENTER,
@@ -229,13 +288,58 @@ fn brand(ui: &mut Ui, expanded: bool, width: f32) {
             egui::Align2::LEFT_CENTER,
             "DevStation",
             theme::display(14.0),
-            theme::text(),
+            theme::text().gamma_multiply(alpha),
         );
     }
 }
 
+/// Gatilho clicável no cabeçalho para abrir a busca global (`Ctrl+K`).
+fn palette_trigger(ui: &mut Ui, width: f32) -> Response {
+    let response = Frame::new()
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(120.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                let c = icon_rect.center() - egui::vec2(1.0, 1.0);
+                let stroke = Stroke::new(1.4, theme::faint());
+                ui.painter().circle_stroke(c, 4.5, stroke);
+                ui.painter()
+                    .line_segment([c + egui::vec2(3.2, 3.2), c + egui::vec2(6.2, 6.2)], stroke);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Buscar módulo, repo, container…")
+                            .font(theme::ui(12.5))
+                            .color(theme::faint()),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    kbd_chip(ui, "Ctrl+K");
+                });
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Abrir busca global (Ctrl+K)");
+    if response.hovered() {
+        ui.painter().rect_stroke(
+            response.rect,
+            10.0,
+            Stroke::new(1.0, theme::accent().gamma_multiply(0.5)),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
 /// Botão de recolher/expandir o menu; no modo recolhido fica só a seta.
-fn rail_toggle(ui: &mut Ui, expanded: bool, width: f32) -> Response {
+fn rail_toggle(ui: &mut Ui, expanded: bool, alpha: f32, width: f32) -> Response {
     let hint = if expanded {
         "Recolher o menu"
     } else {
@@ -261,7 +365,7 @@ fn rail_toggle(ui: &mut Ui, expanded: bool, width: f32) -> Response {
             egui::Align2::LEFT_CENTER,
             "Recolher",
             theme::ui(11.5),
-            color,
+            color.gamma_multiply(alpha),
         );
         let x = rect.right() - 14.0;
         ui.painter().add(egui::Shape::line(
@@ -292,6 +396,7 @@ fn module_button(
     index: usize,
     active: bool,
     expanded: bool,
+    alpha: f32,
     width: f32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
@@ -341,7 +446,7 @@ fn module_button(
             egui::Align2::LEFT_CENTER,
             module.title(),
             theme::ui(12.5),
-            color,
+            color.gamma_multiply(alpha),
         );
     }
 

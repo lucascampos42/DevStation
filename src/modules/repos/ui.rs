@@ -5,7 +5,7 @@ use egui::{
     Align, Color32, Frame, Label, Layout, Margin, Response, RichText, Sense, Stroke, Ui, Vec2,
 };
 
-use super::{Changes, Repo, Repos};
+use super::{Changes, Repo, Repos, github};
 use crate::theme;
 use crate::ui::modals::confirm;
 use crate::ui::widgets::{pill, section_title};
@@ -122,6 +122,22 @@ impl Repos {
             .max_size(620.0)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 10,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Pesquisar repositórios…")
+                                .font(theme::ui(12.5))
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                let filter = self.filter.to_lowercase();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -136,6 +152,11 @@ impl Repos {
                                 let mut toggle = None;
                                 for repo in favorites_first(&scan.repos, &self.favorites, |r| {
                                     r.path.display().to_string()
+                                })
+                                .into_iter()
+                                .filter(|r| {
+                                    r.name.to_lowercase().contains(&filter)
+                                        || r.branch.to_lowercase().contains(&filter)
                                 }) {
                                     let key = repo.path.display().to_string();
                                     let selected =
@@ -220,6 +241,17 @@ impl Repos {
                 },
                 theme::accent_soft(),
             );
+            if let Some(justfile) = &changes.justfile {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(button(&format!("just · {}", changes.recipes.len()), false))
+                        .on_hover_text(justfile)
+                        .clicked()
+                    {
+                        self.show_just = true;
+                    }
+                });
+            }
         });
         ui.add_space(4.0);
         ui.label(
@@ -227,6 +259,19 @@ impl Repos {
                 .font(theme::mono(11.0))
                 .color(theme::faint()),
         );
+        if let Some(message) = self.message.lock().ok().and_then(|guard| guard.clone()) {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(message)
+                    .font(theme::mono(11.0))
+                    .color(theme::dim()),
+            );
+        }
+        if self.show_just
+            && let Some(justfile) = &changes.justfile
+        {
+            self.just_window(ui.ctx(), justfile, &changes.recipes);
+        }
         if let Some(error) = &changes.error {
             ui.add_space(10.0);
             ui.label(
@@ -235,6 +280,9 @@ impl Repos {
                     .color(theme::danger()),
             );
         }
+        ui.add_space(14.0);
+
+        self.git_actions(ui, changes);
         ui.add_space(14.0);
 
         if let Some(file) = &changes.compose {
@@ -248,49 +296,88 @@ impl Repos {
                 ui.add_space(6.0);
                 if ui
                     .add(button("Subir", false))
-                    .on_hover_text("docker compose up -d")
+                    .on_hover_text("Inicia os serviços do Compose em segundo plano\ndocker compose up -d")
                     .clicked()
                 {
                     self.ask_compose(&changes.dir, file, false);
                 }
                 if ui
                     .add(button("Derrubar", true))
-                    .on_hover_text("docker compose down (pede confirmação)")
+                    .on_hover_text("Para e remove os containers do Compose (pede confirmação)\ndocker compose down")
                     .clicked()
                 {
                     self.ask_compose(&changes.dir, file, true);
-                }
-                if let Some(message) = self.message.lock().ok().and_then(|guard| guard.clone()) {
-                    ui.add_space(8.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(message)
-                                .font(theme::mono(11.0))
-                                .color(theme::dim()),
-                        )
-                        .truncate(),
-                    );
                 }
             });
             ui.add_space(14.0);
         }
 
         if !changes.branches.is_empty() {
-            section_title(ui, "Branches");
+            section_title(ui, "Branches · clique para trocar");
+            let mut switch = None;
             ui.horizontal_wrapped(|ui| {
                 for branch in changes.branches.iter().take(30) {
-                    ui.label(
-                        RichText::new(branch)
-                            .font(theme::mono(11.0))
-                            .color(theme::dim()),
+                    let current = *branch == changes.current;
+                    let (fg, bg) = if current {
+                        (theme::accent(), theme::accent_soft())
+                    } else {
+                        (theme::dim(), theme::raised())
+                    };
+                    let response = ui.add(
+                        egui::Button::new(RichText::new(branch).font(theme::mono(11.0)).color(fg))
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0, theme::hairline()))
+                            .corner_radius(7)
+                            .small(),
                     );
-                    ui.add_space(10.0);
+                    if current {
+                        response.on_hover_text("Branch atual");
+                    } else if response
+                        .on_hover_text(format!("Troca para a branch {branch}\ngit switch {branch}"))
+                        .clicked()
+                    {
+                        switch = Some(branch.clone());
+                    }
                 }
             });
+            if let Some(branch) = switch {
+                self.run_git(
+                    &format!("Trocando para {branch}"),
+                    vec![vec!["switch".into(), branch]],
+                );
+            }
             ui.add_space(14.0);
         }
 
         section_title(ui, "Alterações");
+        if !changes.files.is_empty() {
+            ui.horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.commit_msg)
+                        .hint_text("mensagem do commit")
+                        .font(theme::mono(12.0))
+                        .desired_width((ui.available_width() - 130.0).max(120.0)),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let ready = !self.commit_msg.trim().is_empty();
+                let clicked = ui
+                    .add_enabled(ready, button("Commitar tudo", false))
+                    .on_hover_text("Adiciona todas as alterações e cria o commit com a mensagem\ngit add -A && git commit")
+                    .clicked();
+                if ready && (clicked || enter) {
+                    let msg = self.commit_msg.trim().to_string();
+                    self.commit_msg.clear();
+                    self.run_git(
+                        "Commit",
+                        vec![
+                            vec!["add".into(), "-A".into()],
+                            vec!["commit".into(), "-m".into(), msg],
+                        ],
+                    );
+                }
+            });
+            ui.add_space(8.0);
+        }
         if changes.files.is_empty() {
             ui.label(
                 RichText::new("Árvore limpa")
@@ -353,6 +440,189 @@ impl Repos {
     }
 }
 
+impl Repos {
+    /// Barra de ações do git: sincronizar, branch, stash, PR e pasta.
+    fn git_actions(&mut self, ui: &mut Ui, changes: &Changes) {
+        let s = |text: &str| -> String { text.to_string() };
+        let mut job: Option<(String, Vec<Vec<String>>, Option<String>)> = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(button("Fetch", false))
+                .on_hover_text("Busca atualizações do remoto e limpa referências antigas\ngit fetch --prune")
+                .clicked()
+            {
+                job = Some((s("Fetch"), vec![vec![s("fetch"), s("--prune")]], None));
+            }
+            let pull = if changes.behind > 0 {
+                format!("Pull ↓{}", changes.behind)
+            } else {
+                s("Pull")
+            };
+            if ui
+                .add_enabled(changes.upstream, button(&pull, false))
+                .on_hover_text("Baixa e aplica commits do remoto sem criar merge\ngit pull --ff-only")
+                .clicked()
+            {
+                job = Some((s("Pull"), vec![vec![s("pull"), s("--ff-only")]], None));
+            }
+            let push = if !changes.upstream {
+                s("Publicar branch")
+            } else if changes.ahead > 0 {
+                format!("Push ↑{}", changes.ahead)
+            } else {
+                s("Push")
+            };
+            if ui
+                .add_enabled(!changes.current.is_empty(), button(&push, false))
+                .on_hover_text("Envia os commits locais e vincula a branch ao remoto\ngit push -u origin HEAD")
+                .clicked()
+            {
+                job = Some((
+                    s("Push"),
+                    vec![vec![s("push"), s("-u"), s("origin"), s("HEAD")]],
+                    None,
+                ));
+            }
+            if let Some(web) = &changes.web {
+                if !changes.current.is_empty()
+                    && ui
+                        .add(button("Abrir PR", false))
+                        .on_hover_text("Publica a branch e abre a página de novo PR no GitHub")
+                        .clicked()
+                {
+                    let url = format!("{web}/compare/{}?expand=1", changes.current);
+                    job = Some((
+                        s("Publicando para o PR"),
+                        vec![vec![s("push"), s("-u"), s("origin"), s("HEAD")]],
+                        Some(url),
+                    ));
+                }
+                if ui
+                    .add(button("Ver PRs", false))
+                    .on_hover_text("Abre a lista de Pull Requests deste repositório no navegador")
+                    .clicked()
+                {
+                    github::open(&format!("{web}/pulls"));
+                }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!changes.files.is_empty(), button("Stash", false))
+                .on_hover_text("Guarda as alterações locais (inclusive arquivos novos) para limpar a área de trabalho\ngit stash push -u")
+                .clicked()
+            {
+                job = Some((s("Stash"), vec![vec![s("stash"), s("push"), s("-u")]], None));
+            }
+            if ui
+                .add_enabled(
+                    changes.stashes > 0,
+                    button(&format!("Stash pop · {}", changes.stashes), false),
+                )
+                .on_hover_text("Restaura o último stash salvo e o remove da pilha\ngit stash pop")
+                .clicked()
+            {
+                job = Some((s("Stash pop"), vec![vec![s("stash"), s("pop")]], None));
+            }
+            if ui
+                .add(button("Abrir pasta", false))
+                .on_hover_text("Abre o diretório do repositório no gerenciador de arquivos")
+                .clicked()
+            {
+                github::open(&changes.dir);
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.new_branch)
+                    .hint_text("nova branch a partir da atual")
+                    .font(theme::mono(12.0))
+                    .desired_width(260.0),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let name = self.new_branch.trim().to_string();
+            // Sem espaço nem "-" inicial: o nome nunca vira opção do git.
+            let valid =
+                !name.is_empty() && !name.starts_with('-') && !name.contains(char::is_whitespace);
+            if (ui
+                .add_enabled(valid, button("Criar branch", false))
+                .on_hover_text(
+                    "Cria uma nova branch a partir da atual e muda para ela\ngit switch -c <nome>",
+                )
+                .clicked()
+                || enter)
+                && valid
+            {
+                self.new_branch.clear();
+                job = Some((
+                    format!("Criando {name}"),
+                    vec![vec![s("switch"), s("-c"), name]],
+                    None,
+                ));
+            }
+        });
+        if let Some((label, steps, url)) = job {
+            self.run_git_then(&label, steps, url);
+        }
+    }
+
+    fn just_window(&mut self, ctx: &egui::Context, justfile: &str, recipes: &[String]) {
+        let output = self.just_output.lock().ok().and_then(|guard| guard.clone());
+        let running = output.as_ref().is_some_and(|(_, _, running)| *running);
+        let mut run = None;
+        egui::Window::new("Receitas do just")
+            .open(&mut self.show_just)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(justfile)
+                        .font(theme::mono(10.5))
+                        .color(theme::faint()),
+                );
+                ui.add_space(8.0);
+                if recipes.is_empty() {
+                    ui.label(RichText::new("nenhuma receita pública").color(theme::faint()));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for recipe in recipes {
+                        if ui
+                            .add_enabled(!running, button(recipe, false))
+                            .on_hover_text(format!(
+                                "Executa a receita '{recipe}' do justfile\njust {recipe}"
+                            ))
+                            .clicked()
+                        {
+                            run = Some(recipe.clone());
+                        }
+                    }
+                });
+                if let Some((recipe, text, running)) = &output {
+                    ui.add_space(10.0);
+                    section_title(
+                        ui,
+                        &if *running {
+                            format!("just {recipe} · rodando…")
+                        } else {
+                            format!("just {recipe}")
+                        },
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(text).font(theme::mono(11.0)));
+                        });
+                }
+            });
+        if let Some(recipe) = run {
+            self.run_just(justfile, &recipe);
+        }
+    }
+}
+
 fn code_color(code: &str) -> Color32 {
     match code {
         "A" | "??" | "AM" | "AD" => theme::accent(),
@@ -362,7 +632,7 @@ fn code_color(code: &str) -> Color32 {
     }
 }
 
-fn button(label: &str, danger: bool) -> egui::Button<'static> {
+pub(super) fn button(label: &str, danger: bool) -> egui::Button<'static> {
     let color = if danger {
         theme::danger()
     } else {

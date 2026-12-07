@@ -45,19 +45,27 @@ impl System {
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.add(action_button("Verificar de novo", false)).clicked() {
+                    if ui
+                        .add(action_button("Verificar de novo", false))
+                        .on_hover_text("Consulta novamente se há atualizações disponíveis")
+                        .clicked()
+                    {
                         self.refresh();
                     }
                     ui.add_space(4.0);
                     if ui
                         .add(action_button("Atualizar pacotes", true))
-                        .on_hover_text("Executa pacman -Syu com pkexec")
+                        .on_hover_text("Atualiza todos os pacotes do sistema (pede senha administrativa)\npkexec pacman -Syu")
                         .clicked()
                     {
                         self.ask(Kind::Packages);
                     }
                     ui.add_space(4.0);
-                    if ui.add(action_button("Atualizar flatpak", false)).clicked() {
+                    if ui
+                        .add(action_button("Atualizar flatpak", false))
+                        .on_hover_text("Atualiza todos os aplicativos Flatpak instalados\nflatpak update")
+                        .clicked()
+                    {
                         self.ask(Kind::Flatpak);
                     }
                     if let Some(message) = &message {

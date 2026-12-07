@@ -97,6 +97,13 @@ pub fn accent_soft() -> Color32 {
 pub fn danger() -> Color32 {
     palette().danger
 }
+pub fn top_highlight() -> Color32 {
+    if is_light() {
+        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 200)
+    } else {
+        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 18)
+    }
+}
 
 pub fn ui(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)

@@ -34,6 +34,16 @@ pub(crate) struct Changes {
     pub(crate) files: Vec<(String, String)>,
     pub(crate) commits: Vec<(String, String)>,
     pub(crate) branches: Vec<String>,
+    pub(crate) current: String,
+    /// Página do repo no GitHub, quando o `origin` aponta para lá.
+    pub(crate) web: Option<String>,
+    pub(crate) upstream: bool,
+    pub(crate) ahead: u32,
+    pub(crate) behind: u32,
+    pub(crate) stashes: usize,
+    /// Justfile do projeto e suas receitas públicas, se houver.
+    pub(crate) justfile: Option<String>,
+    pub(crate) recipes: Vec<String>,
     pub(crate) dir: String,
     pub(crate) compose: Option<String>,
     pub(crate) error: Option<String>,
@@ -58,6 +68,12 @@ pub(crate) struct Repos {
     /// Caminhos dos repos favoritos, mostrados no topo da lista.
     pub(crate) favorites: Vec<String>,
     pub(crate) github: github::GitHub,
+    commit_msg: String,
+    new_branch: String,
+    filter: String,
+    show_just: bool,
+    /// Saída da última receita do just: (receita, texto, ainda rodando).
+    just_output: Arc<Mutex<Option<(String, String, bool)>>>,
     ctx: egui::Context,
 }
 
@@ -79,6 +95,11 @@ impl Repos {
             confirm: None,
             pending: None,
             favorites: Vec::new(),
+            commit_msg: String::new(),
+            new_branch: String::new(),
+            filter: String::new(),
+            show_just: false,
+            just_output: Arc::default(),
             github: github::GitHub::new(ctx.clone()),
             ctx,
         };
@@ -200,6 +221,87 @@ impl Repos {
             };
             if let Ok(mut guard) = message.lock() {
                 *guard = Some(text);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Roda passos do git em sequência no repo aberto, depois relê o repo e a lista.
+    pub(crate) fn run_git(&mut self, label: &str, steps: Vec<Vec<String>>) {
+        self.run_git_then(label, steps, None);
+    }
+
+    /// Como `run_git`, e abre `url` no navegador se todos os passos derem certo.
+    pub(crate) fn run_git_then(
+        &mut self,
+        label: &str,
+        steps: Vec<Vec<String>>,
+        url: Option<String>,
+    ) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let message = self.message.clone();
+        let changes = self.changes.clone();
+        let scan = self.scan.clone();
+        let ctx = self.ctx.clone();
+        let label = label.to_string();
+        if let Ok(mut guard) = message.lock() {
+            *guard = Some(format!("{label}…"));
+        }
+        std::thread::spawn(move || {
+            let dir = path.display().to_string();
+            let mut result = Ok(String::new());
+            for step in &steps {
+                let mut args = vec!["-C", dir.as_str()];
+                args.extend(step.iter().map(String::as_str));
+                result = proc::run("git", &args);
+                if result.is_err() {
+                    break;
+                }
+            }
+            let text = match result {
+                Ok(_) => {
+                    if let Some(url) = &url {
+                        github::open(url);
+                    }
+                    format!("{label}: ok")
+                }
+                Err(err) => format!("{label} falhou: {err:#}"),
+            };
+            let fresh = read_changes(&path);
+            let repo = read_repo(&path);
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            if let Ok(mut guard) = changes.lock() {
+                *guard = Some(fresh);
+            }
+            if let Ok(mut guard) = scan.lock()
+                && let Some(slot) = guard.repos.iter_mut().find(|r| r.path == path)
+            {
+                *slot = repo;
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn run_just(&mut self, justfile: &str, recipe: &str) {
+        let out = self.just_output.clone();
+        let ctx = self.ctx.clone();
+        let (justfile, recipe) = (justfile.to_string(), recipe.to_string());
+        if let Ok(mut guard) = out.lock() {
+            *guard = Some((recipe.clone(), String::new(), true));
+        }
+        std::thread::spawn(move || {
+            // Com --justfile, o just roda na pasta do próprio justfile.
+            let text = match proc::run_combined("just", &["--justfile", &justfile, &recipe]) {
+                Ok(text) if text.trim().is_empty() => "(sem saída)".to_string(),
+                Ok(text) => text,
+                Err(err) => format!("falhou: {err:#}"),
+            };
+            if let Ok(mut guard) = out.lock() {
+                *guard = Some((recipe, text, false));
             }
             ctx.request_repaint();
         });
@@ -360,6 +462,42 @@ fn read_changes(path: &Path) -> Changes {
             changes.commits.push((format!("{hash} · {when}"), subject));
         }
     }
+    if let Ok(raw) = proc::run("git", &["-C", &dir, "branch", "--show-current"]) {
+        changes.current = raw.trim().to_string();
+    }
+    if let Ok(raw) = proc::run("git", &["-C", &dir, "remote", "get-url", "origin"]) {
+        changes.web = github_web(raw.trim());
+    }
+    if let Ok(raw) = proc::run(
+        "git",
+        &[
+            "-C",
+            &dir,
+            "rev-list",
+            "--left-right",
+            "--count",
+            "HEAD...@{upstream}",
+        ],
+    ) {
+        changes.upstream = true;
+        let mut parts = raw.split_whitespace().map(|n| n.parse().unwrap_or(0));
+        changes.ahead = parts.next().unwrap_or(0);
+        changes.behind = parts.next().unwrap_or(0);
+    }
+    if let Ok(raw) = proc::run("git", &["-C", &dir, "stash", "list"]) {
+        changes.stashes = raw.lines().count();
+    }
+    if let Some(file) = ["justfile", "Justfile", ".justfile"]
+        .iter()
+        .map(|name| path.join(name))
+        .find(|file| file.is_file())
+    {
+        let file = file.display().to_string();
+        if let Ok(raw) = proc::run("just", &["--justfile", &file, "--summary"]) {
+            changes.recipes = raw.split_whitespace().map(str::to_string).collect();
+        }
+        changes.justfile = Some(file);
+    }
     if let Ok(raw) = proc::run("git", &["-C", &dir, "branch", "--format=%(refname:short)"]) {
         changes.branches = raw
             .lines()
@@ -371,9 +509,28 @@ fn read_changes(path: &Path) -> Changes {
     changes
 }
 
+/// `git@github.com:dono/repo.git` ou `https://github.com/dono/repo` → URL web.
+fn github_web(remote: &str) -> Option<String> {
+    let rest = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote.strip_prefix("https://github.com/"))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    (rest.split('/').count() == 2).then(|| format!("https://github.com/{rest}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_web_from_remotes() {
+        let want = Some("https://github.com/a/b".to_string());
+        assert_eq!(github_web("git@github.com:a/b.git"), want);
+        assert_eq!(github_web("https://github.com/a/b"), want);
+        assert_eq!(github_web("ssh://git@github.com/a/b.git"), want);
+        assert_eq!(github_web("https://gitlab.com/a/b"), None);
+    }
 
     #[test]
     fn detects_compose_file() {

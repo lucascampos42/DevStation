@@ -12,20 +12,14 @@ use crate::theme;
 
 const GAP: f32 = 16.0;
 const ROW_H: f32 = 268.0;
+/// Processos e Portas: mesma quantidade de linhas e o mesmo ritmo vertical.
+const LIST_ROWS: usize = 8;
+const LIST_ROW_H: f32 = 18.0;
+const LIST_SPACING: [f32; 2] = [12.0, 4.0];
 
 impl Monitor {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
-        let Some(snap) = self.latest() else {
-            ui.vertical_centered(|ui| {
-                ui.add_space(80.0);
-                ui.label(
-                    RichText::new("Coletando a primeira amostra…")
-                        .font(theme::ui(13.0))
-                        .color(theme::faint()),
-                );
-            });
-            return;
-        };
+        let snap = self.latest().unwrap_or_default();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -96,7 +90,7 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
         egui::vec2(width, height),
         Layout::top_down(Align::Min),
         |ui| {
-            Frame::new()
+            let frame_resp = Frame::new()
                 .fill(theme::raised())
                 .stroke(Stroke::new(1.0, theme::hairline()))
                 .corner_radius(16)
@@ -112,6 +106,7 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
                     ui.set_height((height - 34.0).max(20.0));
                     body(ui);
                 });
+            crate::ui::widgets::specular_top(ui.painter(), frame_resp.response.rect, 16.0);
         },
     );
 }
@@ -187,11 +182,11 @@ impl Monitor {
                 msg.as_deref(),
                 |ui| {
                     egui::Grid::new("procs-detail")
-                        .num_columns(5)
+                        .num_columns(6)
                         .striped(true)
                         .spacing([14.0, 6.0])
                         .show(ui, |ui| {
-                            for title in ["PID", "NOME", "CPU", "MEM", ""] {
+                            for title in ["PID", "NOME", "COMANDO", "CPU", "MEM", ""] {
                                 ui.label(
                                     RichText::new(title)
                                         .font(theme::mono(10.0))
@@ -205,10 +200,20 @@ impl Monitor {
                                         .font(theme::mono(11.0))
                                         .color(theme::faint()),
                                 );
-                                ui.add(
-                                    Label::new(RichText::new(&process.name).font(theme::ui(12.0)))
-                                        .truncate(),
+                                ui.label(RichText::new(&process.name).font(theme::ui(12.0)));
+                                let cmd_text = if process.cmd.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    elide(&process.cmd, 72)
+                                };
+                                let cmd_resp = ui.label(
+                                    RichText::new(cmd_text)
+                                        .font(theme::mono(10.5))
+                                        .color(theme::dim()),
                                 );
+                                if !process.cmd.is_empty() {
+                                    cmd_resp.on_hover_text(&process.cmd);
+                                }
                                 right(ui, &format!("{:.1}%", process.cpu));
                                 right(ui, &fmt_bytes(process.memory));
                                 if kill_button(ui, process.pid, confirm, "Encerrar") {
@@ -313,12 +318,15 @@ fn detail_window(
     msg: Option<&str>,
     body: impl FnOnce(&mut Ui),
 ) {
+    let screen = ctx.input(|i| i.content_rect().size());
+    let width = (screen.x * 0.76).clamp(640.0, 1180.0);
+    let height = (screen.y * 0.78).clamp(480.0, 820.0);
     egui::Window::new(title)
         .open(open)
         .collapsible(false)
         .resizable(true)
-        .default_width(620.0)
-        .default_height(460.0)
+        .default_width(width)
+        .default_height(height)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             if let Some(msg) = msg {
@@ -329,7 +337,7 @@ fn detail_window(
                 );
                 ui.add_space(6.0);
             }
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, body);
         });
@@ -370,7 +378,13 @@ fn value_color(fraction: f32) -> Color32 {
 
 fn bar(ui: &mut Ui, fraction: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, theme::hover());
+    ui.painter().rect_filled(rect, 3.0, theme::hover());
+    ui.painter().rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, theme::hairline().gamma_multiply(0.5)),
+        egui::StrokeKind::Inside,
+    );
     let fraction = fraction.clamp(0.0, 1.0);
     let filled = rect.width() * fraction;
     if filled > 0.5 {
@@ -380,7 +394,23 @@ fn bar(ui: &mut Ui, fraction: f32) {
             theme::accent()
         };
         let fill = egui::Rect::from_min_size(rect.min, egui::vec2(filled, rect.height()));
-        ui.painter().rect_filled(fill, 3.0, color);
+        let mut mesh = egui::Mesh::default();
+        let left_color = color.gamma_multiply(0.62);
+        mesh.colored_vertex(fill.left_top(), left_color);
+        mesh.colored_vertex(fill.right_top(), color);
+        mesh.colored_vertex(fill.right_bottom(), color);
+        mesh.colored_vertex(fill.left_bottom(), left_color);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().with_clip_rect(fill).add(mesh);
+        if filled > 4.0 {
+            let tip = egui::Rect::from_min_size(
+                egui::pos2(fill.right() - 2.5, fill.top()),
+                egui::vec2(2.5, fill.height()),
+            );
+            ui.painter()
+                .rect_filled(tip, 1.5, theme::top_highlight().gamma_multiply(0.9));
+        }
     }
 }
 
@@ -397,73 +427,123 @@ fn spark_points(rect: egui::Rect, data: &VecDeque<f32>, max: f32) -> Vec<egui::P
         .collect()
 }
 
-/// Preenchimento translúcido sob a linha, um quad por segmento.
-fn area(ui: &Ui, points: &[egui::Pos2], bottom: f32, color: Color32) {
-    let fill = color.gamma_multiply(0.16);
-    let mut mesh = egui::Mesh::default();
-    for pair in points.windows(2) {
-        let i = mesh.vertices.len() as u32;
-        for p in [
-            pair[0],
-            pair[1],
-            egui::pos2(pair[1].x, bottom),
-            egui::pos2(pair[0].x, bottom),
-        ] {
-            mesh.colored_vertex(p, fill);
-        }
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i, i + 2, i + 3);
+fn spark_grid(painter: &egui::Painter, rect: egui::Rect) {
+    let grid_stroke = Stroke::new(1.0, theme::hairline().gamma_multiply(0.45));
+    for frac in [0.25_f32, 0.5, 0.75] {
+        let y = rect.bottom() - rect.height() * frac;
+        painter.hline(rect.x_range(), y, grid_stroke);
     }
-    ui.painter().add(mesh);
-}
-
-fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, height: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().hline(
+    painter.hline(
         rect.x_range(),
         rect.bottom(),
         Stroke::new(1.0, theme::hairline()),
     );
+}
+
+fn draw_spark_series(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    bottom: f32,
+    color: Color32,
+    width: f32,
+) {
+    area(painter, points, bottom, color);
+    painter.add(egui::Shape::line(
+        points.to_vec(),
+        Stroke::new(width + 2.6, color.gamma_multiply(0.14)),
+    ));
+    painter.add(egui::Shape::line(
+        points.to_vec(),
+        Stroke::new(width, color),
+    ));
+    if let Some(last) = points.last() {
+        painter.circle_filled(*last, 5.5, color.gamma_multiply(0.22));
+        painter.circle_filled(*last, 2.6, color);
+        painter.circle_filled(*last, 1.1, theme::text());
+    }
+}
+
+/// Preenchimento em gradiente vertical sob a linha, um quad por segmento.
+fn area(painter: &egui::Painter, points: &[egui::Pos2], bottom: f32, color: Color32) {
+    let top_fill = color.gamma_multiply(0.26);
+    let bottom_fill = Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    for pair in points.windows(2) {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pair[0], top_fill);
+        mesh.colored_vertex(pair[1], top_fill);
+        mesh.colored_vertex(egui::pos2(pair[1].x, bottom), bottom_fill);
+        mesh.colored_vertex(egui::pos2(pair[0].x, bottom), bottom_fill);
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    }
+    painter.add(mesh);
+}
+
+fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, height: f32) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    spark_grid(ui.painter(), rect);
     if data.len() < 2 {
         return;
     }
     let max = data.iter().copied().fold(1.0_f32, f32::max);
     let points = spark_points(rect, data, max);
-    area(ui, &points, rect.bottom(), color);
-    if let Some(last) = points.last() {
-        ui.painter().circle_filled(*last, 2.6, color);
+    draw_spark_series(ui.painter(), &points, rect.bottom(), color, 1.6);
+
+    if let Some(pos) = response.hover_pos()
+        && let Some((idx, pt)) = points
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.x - pos.x).abs().total_cmp(&(b.x - pos.x).abs()))
+        && let Some(val) = data.get(idx)
+    {
+        ui.painter()
+            .vline(pt.x, rect.y_range(), Stroke::new(1.0, theme::hairline()));
+        ui.painter().circle_filled(*pt, 3.6, color);
+        ui.painter()
+            .circle_stroke(*pt, 5.0, Stroke::new(1.2, theme::text()));
+        response.on_hover_text(format!("{val:.1}%"));
     }
-    ui.painter()
-        .add(egui::Shape::line(points, Stroke::new(1.6, color)));
 }
 
 /// Duas séries na mesma escala, para download e upload dividirem um gráfico.
 fn sparkline_pair(ui: &mut Ui, rx: &VecDeque<f32>, tx: &VecDeque<f32>, height: f32) {
-    let (rect, _) =
+    let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, theme::hairline()),
-    );
+    spark_grid(ui.painter(), rect);
     let max = rx.iter().chain(tx.iter()).copied().fold(1.0_f32, f32::max);
-    for (data, color) in [(tx, theme::dim()), (rx, theme::accent())] {
+    let mut rx_pts: Vec<egui::Pos2> = Vec::new();
+    for (i, (data, color, width)) in [(tx, theme::dim(), 1.4_f32), (rx, theme::accent(), 1.6_f32)]
+        .into_iter()
+        .enumerate()
+    {
         if data.len() < 2 {
             continue;
         }
         let points = spark_points(rect, data, max);
-        area(ui, &points, rect.bottom(), color);
-        if let Some(last) = points.last() {
-            ui.painter().circle_filled(*last, 2.4, color);
+        draw_spark_series(ui.painter(), &points, rect.bottom(), color, width);
+        if i == 1 {
+            rx_pts = points;
         }
+    }
+    if let Some(pos) = response.hover_pos()
+        && let Some((idx, pt)) = rx_pts
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.x - pos.x).abs().total_cmp(&(b.x - pos.x).abs()))
+    {
+        let r = rx.get(idx).copied().unwrap_or(0.0) as u64;
+        let t = tx.get(idx).copied().unwrap_or(0.0) as u64;
         ui.painter()
-            .add(egui::Shape::line(points, Stroke::new(1.4, color)));
+            .vline(pt.x, rect.y_range(), Stroke::new(1.0, theme::hairline()));
+        ui.painter().circle_filled(*pt, 3.6, theme::accent());
+        response.on_hover_text(format!("↓ {} · ↑ {}", fmt_rate(r), fmt_rate(t)));
     }
 }
 
 fn core_bars(ui: &mut Ui, cores: &[CpuInfo], height: f32) {
-    let (rect, _) =
+    let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     if cores.is_empty() {
         return;
@@ -473,11 +553,25 @@ fn core_bars(ui: &mut Ui, cores: &[CpuInfo], height: f32) {
     if width < 2.0 {
         return;
     }
+    let hover_x = response.hover_pos().map(|p| p.x);
+    let mut hovered_core: Option<(usize, &CpuInfo)> = None;
     for (i, core) in cores.iter().enumerate() {
         let x = rect.left() + i as f32 * (width + gap);
         let base =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
-        ui.painter().rect_filled(base, 1.5, theme::hover());
+        let is_hovered = hover_x.is_some_and(|hx| hx >= x && hx <= x + width);
+        if is_hovered {
+            hovered_core = Some((i, core));
+        }
+        ui.painter().rect_filled(
+            base,
+            1.5,
+            if is_hovered {
+                theme::hairline()
+            } else {
+                theme::hover()
+            },
+        );
         let fill_h = rect.height() * (core.usage / 100.0).clamp(0.0, 1.0);
         if fill_h > 0.5 {
             let fill = egui::Rect::from_min_max(
@@ -489,9 +583,50 @@ fn core_bars(ui: &mut Ui, cores: &[CpuInfo], height: f32) {
             } else {
                 theme::accent()
             };
-            ui.painter().rect_filled(fill, 1.5, color);
+            let top = if is_hovered {
+                color
+            } else {
+                color.gamma_multiply(0.95)
+            };
+            let bottom = color.gamma_multiply(0.45);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(fill.left_top(), top);
+            mesh.colored_vertex(fill.right_top(), top);
+            mesh.colored_vertex(fill.right_bottom(), bottom);
+            mesh.colored_vertex(fill.left_bottom(), bottom);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().with_clip_rect(fill).add(mesh);
         }
     }
+    if let Some((idx, core)) = hovered_core {
+        response.on_hover_text(format!(
+            "Núcleo #{idx}: {:.0}% · {} MHz",
+            core.usage, core.frequency
+        ));
+    }
+}
+
+fn temp_color(temp: f32) -> Color32 {
+    if temp >= 85.0 {
+        theme::danger()
+    } else if temp >= 70.0 {
+        theme::accent()
+    } else {
+        theme::dim()
+    }
+}
+
+fn cpu_temp(temps: &[(String, f32)]) -> Option<f32> {
+    for needle in ["tctl", "package id 0", "coretemp", "tdie", "cputin"] {
+        if let Some((_, temp)) = temps
+            .iter()
+            .find(|(label, _)| label.to_lowercase().contains(needle))
+        {
+            return Some(*temp);
+        }
+    }
+    None
 }
 
 fn cpu_card(
@@ -503,13 +638,34 @@ fn cpu_card(
     show_cores: &mut bool,
 ) {
     card(ui, width, height, |ui| {
-        head(ui, "CPU", Some(&format!("{} núcleos", snap.cores.len())));
+        let cores_label = (snap.seq > 0).then(|| format!("{} núcleos", snap.cores.len()));
+        head(ui, "CPU", cores_label.as_deref());
+        if snap.seq == 0 {
+            big(ui, "—", theme::faint());
+            small(ui, "aguardando amostra…");
+            return;
+        }
         ui.horizontal(|ui| {
             big(ui, &format!("{:.0}%", snap.cpu), value_color(snap.cpu));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(temp) = cpu_temp(&snap.temps) {
+                    ui.label(
+                        RichText::new(format!("{temp:.0} °C"))
+                            .font(theme::mono(12.0))
+                            .color(temp_color(temp)),
+                    );
+                    ui.add_space(6.0);
+                }
                 small(
                     ui,
-                    &format!("{} · load {:.2}", average_ghz(&snap.cores), snap.load.0),
+                    &match snap.cpu_watts {
+                        Some(w) => format!(
+                            "{w:.0} W · {} · load {:.2}",
+                            average_ghz(&snap.cores),
+                            snap.load.0
+                        ),
+                        None => format!("{} · load {:.2}", average_ghz(&snap.cores), snap.load.0),
+                    },
                 );
             });
         });
@@ -548,15 +704,19 @@ fn mem_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, hist: &VecDeq
     let used_pct = pct(snap.mem_used, snap.mem_total);
     let swap_pct = pct(snap.swap_used, snap.swap_total);
     card(ui, width, height, |ui| {
-        head(
-            ui,
-            "Memória",
-            Some(&format!(
+        let mem_badge = (snap.seq > 0).then(|| {
+            format!(
                 "{} / {}",
                 fmt_bytes(snap.mem_used),
                 fmt_bytes(snap.mem_total)
-            )),
-        );
+            )
+        });
+        head(ui, "Memória", mem_badge.as_deref());
+        if snap.seq == 0 {
+            big(ui, "—", theme::faint());
+            small(ui, "aguardando amostra…");
+            return;
+        }
         big(ui, &format!("{used_pct:.0}%"), value_color(used_pct));
         small(ui, "em uso");
         ui.add_space(8.0);
@@ -588,7 +748,14 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
         if count == 0 {
             head(ui, "GPU", None);
             big(ui, "—", theme::faint());
-            small(ui, "nenhuma GPU exposta pelo driver");
+            small(
+                ui,
+                if snap.seq == 0 {
+                    "aguardando amostra…"
+                } else {
+                    "nenhuma GPU exposta pelo driver"
+                },
+            );
             return;
         }
         let index = (*selected).min(count.saturating_sub(1));
@@ -617,13 +784,42 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
         });
         ui.add_space(6.0);
         let gpu = &snap.gpus[index];
-        match gpu.usage {
-            Some(usage) => {
-                big(ui, &format!("{usage:.0}%"), value_color(usage));
-                ui.add_space(4.0);
-                bar(ui, usage / 100.0);
+        ui.horizontal(|ui| {
+            match gpu.usage {
+                Some(usage) => big(ui, &format!("{usage:.0}%"), value_color(usage)),
+                None => big(ui, "N/A", theme::faint()),
             }
-            None => big(ui, "N/A", theme::faint()),
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(hotspot) = gpu.hotspot {
+                    ui.label(
+                        RichText::new(format!("hotspot {hotspot:.0} °C"))
+                            .font(theme::mono(11.0))
+                            .color(temp_color(hotspot)),
+                    );
+                }
+                if let Some(watts) = gpu.watts {
+                    ui.label(
+                        RichText::new(format!("{watts:.0} W"))
+                            .font(theme::mono(12.0))
+                            .color(theme::dim()),
+                    );
+                    ui.add_space(6.0);
+                }
+                if let Some(temp) = gpu.temp {
+                    if gpu.hotspot.is_some() {
+                        ui.add_space(6.0);
+                    }
+                    ui.label(
+                        RichText::new(format!("{temp:.0} °C"))
+                            .font(theme::mono(12.0))
+                            .color(temp_color(temp)),
+                    );
+                }
+            });
+        });
+        if let Some(usage) = gpu.usage {
+            ui.add_space(4.0);
+            bar(ui, usage / 100.0);
         }
         ui.add(
             Label::new(
@@ -761,89 +957,177 @@ fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
         head_more(
             ui,
             "Portas",
-            &format!("{} em escuta", snap.ports.len()),
+            &format!("top {LIST_ROWS} de {}", snap.ports.len()),
             open,
         );
         if snap.ports.is_empty() {
-            small(ui, "nenhuma porta em escuta (ou `ss` indisponível)");
+            small(
+                ui,
+                if snap.seq == 0 {
+                    "aguardando amostra…"
+                } else {
+                    "nenhuma porta em escuta (ou `ss` indisponível)"
+                },
+            );
             return;
         }
-        egui::ScrollArea::vertical()
-            .max_height(190.0)
-            .auto_shrink([false, true])
+        egui::Grid::new("monitor-ports")
+            .num_columns(4)
+            .striped(true)
+            .spacing(LIST_SPACING)
+            .min_row_height(LIST_ROW_H)
             .show(ui, |ui| {
-                egui::Grid::new("monitor-ports")
-                    .num_columns(4)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        for title in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO"] {
-                            ui.label(
-                                RichText::new(title)
-                                    .font(theme::mono(10.0))
-                                    .color(theme::faint()),
-                            );
-                        }
-                        ui.end_row();
-                        for port in &snap.ports {
-                            ui.label(
-                                RichText::new(port.port.to_string())
-                                    .font(theme::mono(11.0))
-                                    .color(theme::text()),
-                            );
-                            ui.label(
-                                RichText::new(&port.proto)
-                                    .font(theme::mono(10.5))
-                                    .color(theme::dim()),
-                            );
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&port.address)
-                                        .font(theme::mono(10.5))
-                                        .color(theme::faint()),
-                                )
-                                .truncate(),
-                            );
-                            let process = if port.process.is_empty() {
-                                "—".to_string()
-                            } else if port.pid > 0 {
-                                format!("{} ({})", port.process, port.pid)
-                            } else {
-                                port.process.clone()
-                            };
-                            ui.label(
-                                RichText::new(process)
-                                    .font(theme::mono(11.0))
-                                    .color(theme::dim()),
-                            );
-                            ui.end_row();
-                        }
-                    });
+                for title in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO"] {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::mono(10.0))
+                            .color(theme::faint()),
+                    );
+                }
+                ui.end_row();
+                for port in snap.ports.iter().take(LIST_ROWS) {
+                    ui.label(
+                        RichText::new(port.port.to_string())
+                            .font(theme::mono(11.0))
+                            .color(theme::text()),
+                    );
+                    ui.label(
+                        RichText::new(&port.proto)
+                            .font(theme::mono(11.0))
+                            .color(theme::dim()),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(&port.address)
+                                .font(theme::mono(11.0))
+                                .color(theme::faint()),
+                        )
+                        .truncate(),
+                    );
+                    let process = if port.process.is_empty() {
+                        "—".to_string()
+                    } else if port.pid > 0 {
+                        format!("{} ({})", port.process, port.pid)
+                    } else {
+                        port.process.clone()
+                    };
+                    ui.label(
+                        RichText::new(process)
+                            .font(theme::mono(11.0))
+                            .color(theme::dim()),
+                    );
+                    ui.end_row();
+                }
             });
     });
 }
 
+struct PhysicalDisk {
+    name: String,
+    mounts: Vec<String>,
+    used: u64,
+    total: u64,
+    read_bps: u64,
+    write_bps: u64,
+}
+
+/// Extrai o nome do disco físico a partir do caminho do dispositivo Linux
+/// (ex.: `/dev/nvme0n1p2` -> `nvme0n1`, `/dev/sda1` -> `sda`).
+fn physical_disk_name(device: &str) -> String {
+    let base = device.strip_prefix("/dev/").unwrap_or(device);
+    if (base.starts_with("nvme") || base.starts_with("mmcblk"))
+        && let Some((head, tail)) = base.rsplit_once('p')
+        && !head.is_empty()
+        && !tail.is_empty()
+        && tail.chars().all(|c| c.is_ascii_digit())
+    {
+        return head.to_string();
+    }
+    if base.starts_with("sd") || base.starts_with("vd") || base.starts_with("xvd") {
+        let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit());
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    base.to_string()
+}
+
+/// Agrupa partições/subvolumes por disco físico sem somar duas vezes o mesmo `device`.
+fn physical_disks(disks: &[super::DiskInfo]) -> Vec<PhysicalDisk> {
+    let mut seen_devices: Vec<&str> = Vec::new();
+    let mut grouped: Vec<PhysicalDisk> = Vec::new();
+
+    for disk in disks {
+        let name = physical_disk_name(&disk.device);
+        let already_counted = seen_devices.contains(&disk.device.as_str());
+        if !already_counted {
+            seen_devices.push(disk.device.as_str());
+        }
+
+        if let Some(entry) = grouped.iter_mut().find(|d| d.name == name) {
+            if !entry.mounts.contains(&disk.mount) {
+                entry.mounts.push(disk.mount.clone());
+            }
+            if !already_counted {
+                entry.used = entry.used.saturating_add(disk.used);
+                entry.total = entry.total.saturating_add(disk.total);
+                entry.read_bps = entry.read_bps.saturating_add(disk.read_bps);
+                entry.write_bps = entry.write_bps.saturating_add(disk.write_bps);
+            }
+        } else {
+            grouped.push(PhysicalDisk {
+                name,
+                mounts: vec![disk.mount.clone()],
+                used: disk.used,
+                total: disk.total,
+                read_bps: disk.read_bps,
+                write_bps: disk.write_bps,
+            });
+        }
+    }
+    grouped
+}
+
 fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
+    let disks = physical_disks(&snap.disks);
     card(ui, width, height, |ui| {
-        let extra = snap.disks.len().saturating_sub(3);
+        let extra = disks.len().saturating_sub(3);
         let badge = (extra > 0).then(|| format!("+{extra}"));
         head(ui, "Discos", badge.as_deref());
-        if snap.disks.is_empty() {
-            small(ui, "nenhum disco encontrado");
+        if disks.is_empty() {
+            small(
+                ui,
+                if snap.seq == 0 {
+                    "aguardando amostra…"
+                } else {
+                    "nenhum disco encontrado"
+                },
+            );
             return;
         }
-        let shown = snap.disks.iter().take(3);
-        let last = snap.disks.len().min(3);
+        let shown = disks.iter().take(3);
+        let last = disks.len().min(3);
+        // `ui.horizontal` usa `interact_size.y` (28 px) como altura mínima;
+        // compacta aqui para 3 discos caberem dentro de `ROW_H` sem esticar o card.
+        ui.spacing_mut().interact_size.y = 14.0;
+        ui.spacing_mut().item_spacing.y = 3.0;
         for (index, disk) in shown.enumerate() {
+            let mounts = disk.mounts.join(", ");
+            let label = if let Some(first) = disk.mounts.first() {
+                format!("{} · {first}", disk.name)
+            } else {
+                disk.name.clone()
+            };
             ui.horizontal(|ui| {
                 ui.add(
                     Label::new(
-                        RichText::new(&disk.mount)
+                        RichText::new(label)
                             .font(theme::ui(12.5))
                             .color(theme::text()),
                     )
                     .truncate(),
                 )
-                .on_hover_text(&disk.device);
+                .on_hover_text(format!("/dev/{}\nMontagens: {mounts}", disk.name));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     small(
                         ui,
@@ -851,9 +1135,7 @@ fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
                     );
                 });
             });
-            ui.add_space(3.0);
             bar(ui, pct(disk.used, disk.total) / 100.0);
-            ui.add_space(3.0);
             ui.horizontal(|ui| {
                 small(
                     ui,
@@ -868,7 +1150,7 @@ fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
                 });
             });
             if index + 1 < last {
-                ui.add_space(16.0);
+                ui.add_space(6.0);
             }
         }
     });
@@ -884,19 +1166,38 @@ fn net_card(
 ) {
     card(ui, width, height, |ui| {
         head(ui, "Rede", None);
+        if snap.seq == 0 {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    small(ui, "↓ download");
+                    mid(ui, "—", theme::faint());
+                });
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    small(ui, "↑ upload");
+                    mid(ui, "—", theme::faint());
+                });
+            });
+            ui.add_space(10.0);
+            sparkline_pair(ui, rx, tx, 86.0);
+            return;
+        }
         ui.horizontal(|ui| {
             rate(ui, "↓ download", snap.rx_bps, theme::accent());
             ui.add_space(18.0);
             rate(ui, "↑ upload", snap.tx_bps, theme::dim());
         });
-        ui.add_space(8.0);
-        sparkline_pair(ui, rx, tx, 58.0);
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            small(ui, &format!("total ↓ {}", fmt_bytes(snap.rx_total)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                small(ui, &format!("↑ {}", fmt_bytes(snap.tx_total)));
+        ui.add_space(10.0);
+        sparkline_pair(ui, rx, tx, 86.0);
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.horizontal(|ui| {
+                small(ui, &format!("total ↓ {}", fmt_bytes(snap.rx_total)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    small(ui, &format!("↑ {}", fmt_bytes(snap.tx_total)));
+                });
             });
+            ui.add_space(4.0);
+            ui.separator();
         });
     });
 }
@@ -910,14 +1211,23 @@ fn rate(ui: &mut Ui, label: &str, value: u64, color: Color32) {
 
 fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut bool) {
     card(ui, width, height, |ui| {
-        head_more(ui, "Processos", "top 8 por CPU", open);
+        head_more(ui, "Processos", &format!("top {LIST_ROWS} por CPU"), open);
         if snap.procs.is_empty() {
-            small(ui, "sem processos ativos no instante da amostra");
+            small(
+                ui,
+                if snap.seq == 0 {
+                    "aguardando amostra…"
+                } else {
+                    "sem processos ativos no instante da amostra"
+                },
+            );
             return;
         }
         egui::Grid::new("monitor-procs")
             .num_columns(4)
-            .spacing([12.0, 5.0])
+            .striped(true)
+            .spacing(LIST_SPACING)
+            .min_row_height(LIST_ROW_H)
             .show(ui, |ui| {
                 for title in ["PID", "NOME", "CPU", "MEM"] {
                     ui.label(
@@ -928,16 +1238,16 @@ fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
                 }
                 ui.end_row();
 
-                for process in snap.procs.iter().take(8) {
+                for process in snap.procs.iter().take(LIST_ROWS) {
                     ui.label(
                         RichText::new(process.pid.to_string())
-                            .font(theme::mono(11.5))
+                            .font(theme::mono(11.0))
                             .color(theme::faint()),
                     );
                     ui.add(
                         Label::new(
                             RichText::new(elide(&process.name, 30))
-                                .font(theme::ui(12.0))
+                                .font(theme::mono(11.0))
                                 .color(theme::text()),
                         )
                         .truncate(),
@@ -962,13 +1272,20 @@ fn right(ui: &mut Ui, text: &str) {
 
 fn temps_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
     card(ui, width, height, |ui| {
-        head(
-            ui,
-            "Temperaturas",
-            Some(&format!("{} sensores", snap.temps.len())),
-        );
+        let sensors = (snap.seq > 0).then(|| format!("{} sensores", snap.temps.len()));
+        head(ui, "Temperaturas", sensors.as_deref());
+        // Mantém as 5 linhas compactas para o rodapé `bottom_up` não sobrepor nem esticar o card.
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.spacing_mut().item_spacing.y = 3.0;
         if snap.temps.is_empty() {
-            small(ui, "sem sensores expostos");
+            small(
+                ui,
+                if snap.seq == 0 {
+                    "aguardando amostra…"
+                } else {
+                    "sem sensores expostos"
+                },
+            );
         } else {
             for (label, temperature) in snap.temps.iter().take(5) {
                 ui.horizontal(|ui| {
@@ -981,39 +1298,34 @@ fn temps_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
                         .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let color = if *temperature >= 85.0 {
-                            theme::danger()
-                        } else if *temperature >= 70.0 {
-                            theme::accent()
-                        } else {
-                            theme::dim()
-                        };
                         ui.label(
                             RichText::new(format!("{temperature:.0} °C"))
                                 .font(theme::mono(11.0))
-                                .color(color),
+                                .color(temp_color(*temperature)),
                         );
                     });
                 });
-                ui.add_space(8.0);
             }
         }
         // Rodapé preso ao fundo do cartão; bottom_up desenha de baixo para cima.
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            small(
-                ui,
-                &format!(
-                    "load {:.2} {:.2} {:.2} · {} núcleos · {}",
-                    snap.load.0,
-                    snap.load.1,
-                    snap.load.2,
-                    snap.cores.len(),
-                    average_ghz(&snap.cores)
-                ),
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "load {:.2} {:.2} {:.2} · {} núcleos · {}",
+                        snap.load.0,
+                        snap.load.1,
+                        snap.load.2,
+                        snap.cores.len(),
+                        average_ghz(&snap.cores)
+                    ))
+                    .font(theme::mono(11.0))
+                    .color(theme::faint()),
+                )
+                .truncate(),
             );
-            ui.add_space(2.0);
             small(ui, &format!("uptime {}", fmt_uptime(snap.uptime)));
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
         });
     });

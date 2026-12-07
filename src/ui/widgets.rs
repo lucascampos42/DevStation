@@ -26,6 +26,42 @@ pub(crate) fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
 }
 
+/// Pequena tecla visual para atalhos (ex.: `Ctrl+K`, `Esc`).
+pub(crate) fn kbd_chip(ui: &mut Ui, text: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), theme::mono(10.5), theme::dim());
+    let size = galley.size() + egui::vec2(10.0, 5.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, theme::panel());
+    painter.rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(1.0, theme::hairline()),
+        egui::StrokeKind::Inside,
+    );
+    painter.hline(
+        (rect.left() + 3.0)..=(rect.right() - 3.0),
+        rect.bottom() - 1.0,
+        Stroke::new(1.5, theme::hairline()),
+    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, theme::dim());
+}
+
+/// Brilho sutil na aresta superior interna de cartões e modais.
+pub(crate) fn specular_top(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    let inset = radius.max(4.0);
+    if rect.width() <= inset * 2.0 {
+        return;
+    }
+    painter.hline(
+        (rect.left() + inset)..=(rect.right() - inset),
+        rect.top() + 1.0,
+        Stroke::new(1.0, theme::top_highlight()),
+    );
+}
+
 /// Abas segmentadas: a ativa ganha fundo e texto forte.
 pub(crate) fn tabs(ui: &mut Ui, labels: &[&str], current: &mut usize) {
     ui.horizontal(|ui| {

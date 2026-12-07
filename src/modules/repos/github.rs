@@ -319,62 +319,81 @@ impl GitHub {
         let mut pick = None;
         egui::Panel::left("gh-list")
             .resizable(true)
-            .default_size(360.0)
-            .min_size(280.0)
-            .max_size(560.0)
+            .default_size(400.0)
+            .min_size(330.0)
+            .max_size(620.0)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(14, 10))
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.filter)
-                                    .hint_text("Filtrar projetos…")
-                                    .font(theme::ui(12.5))
-                                    .desired_width(ui.available_width() - 70.0),
-                            );
-                            if ui.button("Atualizar").clicked() {
-                                self.refresh();
-                            }
-                        });
-                        ui.add_space(8.0);
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| match &repos {
-                                None => faint(ui, "carregando…"),
-                                Some(Err(err)) => error(ui, err),
-                                Some(Ok(list)) => {
-                                    if loading_repos {
-                                        faint(ui, "atualizando…");
-                                    }
-                                    let filter = self.filter.to_lowercase();
-                                    let mut toggle = None;
-                                    for repo in
-                                        super::ui::favorites_first(list, &self.favorites, |r| {
-                                            r.name_with_owner.clone()
-                                        })
-                                        .into_iter()
-                                        .filter(|r| {
-                                            r.name_with_owner.to_lowercase().contains(&filter)
-                                        })
-                                    {
-                                        let name = &repo.name_with_owner;
-                                        let selected =
-                                            self.selected.as_deref() == Some(name.as_str());
-                                        let watched = watch.repos.contains(name);
-                                        let fav = self.favorites.contains(name);
-                                        let (response, star_clicked) =
-                                            repo_row(ui, repo, selected, watched, fav);
-                                        if star_clicked {
-                                            toggle = Some(name.clone());
-                                        } else if response.clicked() {
-                                            pick = Some(name.clone());
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: 14,
+                                right: 14,
+                                top: 10,
+                                bottom: 12,
+                            })
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(super::ui::button("Atualizar", false))
+                                                .clicked()
+                                            {
+                                                self.refresh();
+                                            }
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut self.filter)
+                                                    .hint_text("Pesquisar projetos…")
+                                                    .font(theme::ui(12.5))
+                                                    .desired_width(f32::INFINITY),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                match &repos {
+                                    None => faint(ui, "carregando…"),
+                                    Some(Err(err)) => error(ui, err),
+                                    Some(Ok(list)) => {
+                                        if loading_repos {
+                                            faint(ui, "atualizando…");
                                         }
-                                        ui.add_space(2.0);
-                                    }
-                                    if let Some(name) = toggle {
-                                        super::ui::toggle_favorite(&mut self.favorites, name);
+                                        let filter = self.filter.to_lowercase();
+                                        let mut toggle = None;
+                                        for repo in
+                                            super::ui::favorites_first(list, &self.favorites, |r| {
+                                                r.name_with_owner.clone()
+                                            })
+                                            .into_iter()
+                                            .filter(
+                                                |r| {
+                                                    r.name_with_owner
+                                                        .to_lowercase()
+                                                        .contains(&filter)
+                                                },
+                                            )
+                                        {
+                                            let name = &repo.name_with_owner;
+                                            let selected =
+                                                self.selected.as_deref() == Some(name.as_str());
+                                            let watched = watch.repos.contains(name);
+                                            let fav = self.favorites.contains(name);
+                                            let (response, star_clicked) =
+                                                repo_row(ui, repo, selected, watched, fav);
+                                            if star_clicked {
+                                                toggle = Some(name.clone());
+                                            } else if response.clicked() {
+                                                pick = Some(name.clone());
+                                            }
+                                            ui.add_space(2.0);
+                                        }
+                                        if let Some(name) = toggle {
+                                            super::ui::toggle_favorite(&mut self.favorites, name);
+                                        }
                                     }
                                 }
                             });
@@ -744,7 +763,7 @@ fn repo_row(
     favorite: bool,
 ) -> (Response, bool) {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 50.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if selected {
         ui.painter().rect_filled(rect, 8.0, theme::hover());
@@ -752,25 +771,28 @@ fn repo_row(
         ui.painter()
             .rect_filled(rect, 8.0, theme::hover().gamma_multiply(0.55));
     }
-    if watched {
-        ui.painter().circle_filled(
-            egui::pos2(rect.left() + 5.0, rect.center().y),
-            3.0,
-            theme::accent(),
-        );
-    }
+    let dot = if watched {
+        theme::accent()
+    } else {
+        theme::faint()
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 3.5, dot);
+    // O texto para antes da coluna da direita (data e estrela).
+    let budget = ((rect.width() - 118.0) / 7.0).max(8.0) as usize;
     ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.top() + 8.0),
+        egui::pos2(rect.left() + 28.0, rect.top() + 9.0),
         egui::Align2::LEFT_TOP,
-        crate::format::elide(&repo.name_with_owner, 40),
+        crate::format::elide(&repo.name_with_owner, budget),
         theme::ui(13.0),
         theme::text(),
     );
     let sub = repo.description.as_deref().unwrap_or("sem descrição");
+    let budget = ((rect.width() - 118.0) / 6.0).max(8.0) as usize;
     ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.bottom() - 19.0),
+        egui::pos2(rect.left() + 28.0, rect.bottom() - 20.0),
         egui::Align2::LEFT_TOP,
-        crate::format::elide(sub, 46),
+        crate::format::elide(sub, budget),
         theme::mono(10.5),
         theme::faint(),
     );
@@ -780,11 +802,11 @@ fn repo_row(
         day(&repo.updated_at).to_string()
     };
     ui.painter().text(
-        egui::pos2(rect.right() - 34.0, rect.top() + 10.0),
-        egui::Align2::RIGHT_TOP,
+        egui::pos2(rect.right() - 34.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
         right,
-        theme::mono(10.0),
-        theme::faint(),
+        theme::mono(10.5),
+        theme::dim(),
     );
     let star_clicked = super::ui::star(ui, rect, response.id.with("star"), favorite);
     (response, star_clicked)
@@ -811,7 +833,7 @@ fn day(iso: &str) -> &str {
     iso.get(..10).unwrap_or(iso)
 }
 
-fn open(url: &str) {
+pub(super) fn open(url: &str) {
     // Sem shell: a URL vai como argumento único.
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }

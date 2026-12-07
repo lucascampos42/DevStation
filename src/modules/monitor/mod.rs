@@ -23,6 +23,10 @@ pub(crate) struct GpuInfo {
     pub(crate) usage: Option<f32>,
     pub(crate) used_memory: Option<u64>,
     pub(crate) total_memory: Option<u64>,
+    pub(crate) temp: Option<f32>,
+    pub(crate) hotspot: Option<f32>,
+    /// Consumo em watts (hwmon `power1_average`/`power1_input`).
+    pub(crate) watts: Option<f32>,
 }
 
 #[derive(Clone, Default)]
@@ -48,6 +52,7 @@ pub(crate) struct PortInfo {
 pub(crate) struct ProcInfo {
     pub(crate) pid: u32,
     pub(crate) name: String,
+    pub(crate) cmd: String,
     pub(crate) cpu: f32,
     pub(crate) memory: u64,
 }
@@ -75,6 +80,8 @@ pub(crate) struct Snapshot {
     pub(crate) ports: Vec<PortInfo>,
     pub(crate) uptime: u64,
     pub(crate) load: (f64, f64, f64),
+    /// Consumo do pacote da CPU em watts (RAPL), quando legível.
+    pub(crate) cpu_watts: Option<f32>,
 }
 
 pub(crate) struct Monitor {
