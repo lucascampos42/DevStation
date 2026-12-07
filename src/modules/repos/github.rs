@@ -53,6 +53,125 @@ struct Pr {
     #[serde(default)]
     updated_at: String,
     url: String,
+    #[serde(default)]
+    status_check_rollup: Vec<Check>,
+}
+
+/// Um item do `statusCheckRollup`: CheckRun usa status/conclusion; StatusContext usa state.
+#[derive(Deserialize, Clone, Default)]
+struct Check {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Ci {
+    Ok,
+    Failed,
+    Running,
+}
+
+impl Ci {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Ci::Ok => "CI ok",
+            Ci::Failed => "CI falhou",
+            Ci::Running => "CI rodando",
+        }
+    }
+
+    pub(crate) fn color(self) -> egui::Color32 {
+        match self {
+            Ci::Ok => theme::accent(),
+            Ci::Failed => theme::danger(),
+            Ci::Running => theme::dim(),
+        }
+    }
+}
+
+const FAILED: [&str; 5] = [
+    "FAILURE",
+    "TIMED_OUT",
+    "CANCELLED",
+    "ACTION_REQUIRED",
+    "ERROR",
+];
+
+fn rollup(checks: &[Check]) -> Option<Ci> {
+    if checks.is_empty() {
+        return None;
+    }
+    let up = |v: &Option<String>| v.as_deref().unwrap_or_default().to_uppercase();
+    if checks.iter().any(|c| {
+        FAILED.contains(&up(&c.conclusion).as_str()) || FAILED.contains(&up(&c.state).as_str())
+    }) {
+        return Some(Ci::Failed);
+    }
+    let pending = checks.iter().any(|c| {
+        (c.status.is_some() && up(&c.status) != "COMPLETED")
+            || matches!(up(&c.state).as_str(), "PENDING" | "EXPECTED")
+    });
+    Some(if pending { Ci::Running } else { Ci::Ok })
+}
+
+/// Uma execução do GitHub Actions (`gh run list`).
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Run {
+    database_id: u64,
+    #[serde(default)]
+    display_title: String,
+    #[serde(default)]
+    workflow_name: String,
+    #[serde(default)]
+    head_branch: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+impl Run {
+    pub(crate) fn ci(&self) -> Ci {
+        if self.status != "completed" {
+            Ci::Running
+        } else if self.conclusion.as_deref() == Some("success")
+            || self.conclusion.as_deref() == Some("skipped")
+        {
+            Ci::Ok
+        } else {
+            Ci::Failed
+        }
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn workflow(&self) -> &str {
+        &self.workflow_name
+    }
+}
+
+const RUN_FIELDS: &str =
+    "databaseId,displayTitle,workflowName,headBranch,status,conclusion,url,createdAt";
+
+/// Última execução de CI de uma branch (`dono/nome`), se o gh conseguir dizer.
+pub(crate) fn last_run(repo: &str, branch: &str) -> Option<Run> {
+    gh_json::<Vec<Run>>(&[
+        "run", "list", "-R", repo, "--branch", branch, "--limit", "1", "--json", RUN_FIELDS,
+    ])
+    .ok()?
+    .into_iter()
+    .next()
 }
 
 #[derive(Deserialize, Clone)]
@@ -74,6 +193,7 @@ struct Detail {
     repo: String,
     prs: Result<Vec<Pr>, String>,
     issues: Result<Vec<Issue>, String>,
+    runs: Result<Vec<Run>, String>,
 }
 
 #[derive(Default)]
@@ -227,7 +347,10 @@ impl GitHub {
                 "--limit",
                 "100",
                 "--json",
-                "number,title,author,isDraft,headRefName,reviewDecision,updatedAt,url",
+                "number,title,author,isDraft,headRefName,reviewDecision,updatedAt,url,statusCheckRollup",
+            ]);
+            let runs = gh_json::<Vec<Run>>(&[
+                "run", "list", "-R", &repo, "--limit", "10", "--json", RUN_FIELDS,
             ]);
             let issues = gh_json::<Vec<Issue>>(&[
                 "issue",
@@ -242,7 +365,12 @@ impl GitHub {
             if let Ok(mut guard) = state.lock()
                 && guard.wanted == repo
             {
-                guard.detail = Some(Detail { repo, prs, issues });
+                guard.detail = Some(Detail {
+                    repo,
+                    prs,
+                    issues,
+                    runs,
+                });
                 guard.loading_detail = false;
             }
             ctx.request_repaint();
@@ -282,7 +410,7 @@ impl GitHub {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Configurar")
+                                    RichText::new("Organizações")
                                         .font(theme::ui(12.5))
                                         .color(theme::accent()),
                                 )
@@ -290,7 +418,7 @@ impl GitHub {
                                 .stroke(egui::Stroke::NONE)
                                 .corner_radius(8),
                             )
-                            .on_hover_text("Organizações e notificações")
+                            .on_hover_text("Adicionar ou remover organizações")
                             .clicked()
                         {
                             self.show_settings = true;
@@ -309,7 +437,7 @@ impl GitHub {
                 });
             });
         if self.show_settings {
-            owner_changed |= self.settings_window(ui.ctx(), &detected, &watch);
+            owner_changed |= self.settings_window(ui.ctx(), &detected);
         }
         if owner_changed {
             self.selected = None;
@@ -479,6 +607,8 @@ impl GitHub {
                             .show(ui, |ui| {
                                 prs_section(ui, &detail.prs);
                                 ui.add_space(18.0);
+                                runs_section(ui, &detail.runs);
+                                ui.add_space(18.0);
                                 issues_section(ui, &detail.issues);
                             });
                     });
@@ -550,86 +680,89 @@ impl GitHub {
         changed
     }
 
-    /// Popup de configuração. Devolve true se o dono selecionado sumiu.
-    fn settings_window(
-        &mut self,
-        ctx: &egui::Context,
-        detected: &[String],
-        watch: &WatchConfig,
-    ) -> bool {
+    /// Popup de organizações. Devolve true se o dono selecionado sumiu.
+    fn settings_window(&mut self, ctx: &egui::Context, detected: &[String]) -> bool {
         let mut open = true;
         let mut changed = false;
-        let mut config = watch.clone();
-        let status = self
-            .watch_status
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
-        egui::Window::new("Configurações do GitHub")
+        egui::Window::new("Organizações do GitHub")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(520.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                section_title(ui, "Organizações");
                 changed = self.manage_orgs(ui, detected);
-                ui.add_space(14.0);
-                ui.separator();
                 ui.add_space(10.0);
-
-                section_title(ui, "Notificações");
-                ui.checkbox(&mut config.enabled, "Avisar no sistema sobre novidades");
-                ui.add_enabled_ui(config.enabled, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut config.prs, "Pull requests novos");
-                        ui.checkbox(&mut config.issues, "Issues novas");
-                    });
-                    ui.horizontal(|ui| {
-                        faint(ui, "Verificar a cada");
-                        ui.add(egui::Slider::new(&mut config.minutes, 1..=60).suffix(" min"));
-                    });
-                });
-                ui.add_space(8.0);
                 faint(
                     ui,
-                    "Projetos observados (use \"Observar\" no projeto para adicionar):",
+                    "Notificações ficam em Configurações, no menu da esquerda.",
                 );
-                if config.repos.is_empty() {
-                    faint(ui, "nenhum ainda");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    let mut remove = None;
-                    for (i, repo) in config.repos.iter().enumerate() {
-                        if ui
-                            .button(format!("{repo} ×"))
-                            .on_hover_text("Parar de observar")
-                            .clicked()
-                        {
-                            remove = Some(i);
-                        }
-                    }
-                    if let Some(i) = remove {
-                        config.repos.remove(i);
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Testar notificação").clicked() {
-                        notify("DevStation", "As notificações do GitHub estão funcionando.");
-                    }
-                    if !status.is_empty() {
-                        faint(ui, &status);
-                    }
-                });
             });
-        if &config != watch {
-            self.set_watch_config(config);
-        }
         if !open {
             self.show_settings = false;
         }
         changed
+    }
+
+    /// Seção de avisos do GitHub, desenhada na tela de Configurações.
+    pub(crate) fn notifications_ui(&self, ui: &mut Ui) {
+        let watch = self.watch_config();
+        let mut config = watch.clone();
+        let status = self
+            .watch_status
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        ui.checkbox(
+            &mut config.enabled,
+            "Avisar no sistema sobre novidades do GitHub",
+        );
+        ui.add_enabled_ui(config.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut config.prs, "PRs novos");
+                ui.checkbox(&mut config.issues, "Issues novas");
+                ui.checkbox(&mut config.ci, "Falhas de CI");
+            });
+            ui.horizontal(|ui| {
+                faint(ui, "Verificar a cada");
+                ui.add(egui::Slider::new(&mut config.minutes, 1..=60).suffix(" min"));
+            });
+        });
+        ui.add_space(8.0);
+        faint(
+            ui,
+            "Projetos observados (use \"Observar\" no projeto, no módulo GitHub):",
+        );
+        if config.repos.is_empty() {
+            faint(ui, "nenhum ainda");
+        }
+        ui.horizontal_wrapped(|ui| {
+            let mut remove = None;
+            for (i, repo) in config.repos.iter().enumerate() {
+                if ui
+                    .button(format!("{repo} ×"))
+                    .on_hover_text("Parar de observar")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            }
+            if let Some(i) = remove {
+                config.repos.remove(i);
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Testar notificação").clicked() {
+                notify("DevStation", "As notificações estão funcionando.");
+            }
+            if !status.is_empty() {
+                faint(ui, &status);
+            }
+        });
+        if config != watch {
+            self.set_watch_config(config);
+        }
     }
 
     fn add_org(&mut self, name: String) {
@@ -653,7 +786,10 @@ fn prs_section(ui: &mut Ui, prs: &Result<Vec<Pr>, String>) {
                 faint(ui, "nenhum PR aberto");
             }
             for pr in prs {
-                let status = if pr.is_draft {
+                let ci = rollup(&pr.status_check_rollup);
+                let status = if ci == Some(Ci::Failed) {
+                    (Ci::Failed.label(), Ci::Failed.color())
+                } else if pr.is_draft {
                     ("rascunho", theme::faint())
                 } else {
                     match pr.review_decision.as_deref() {
@@ -663,13 +799,24 @@ fn prs_section(ui: &mut Ui, prs: &Result<Vec<Pr>, String>) {
                         _ => ("aberto", theme::dim()),
                     }
                 };
-                let meta = format!(
+                let mut meta = format!(
                     "{} · {} · {}",
                     pr.author.login,
                     pr.head_ref_name,
                     day(&pr.updated_at)
                 );
-                item(ui, pr.number, &pr.title, &meta, Some(status), &pr.url);
+                if let Some(ci) = ci.filter(|ci| *ci != Ci::Failed) {
+                    meta.push_str(" · ");
+                    meta.push_str(ci.label());
+                }
+                item(
+                    ui,
+                    &format!("#{}", pr.number),
+                    &pr.title,
+                    &meta,
+                    Some(status),
+                    &pr.url,
+                );
             }
         }
     }
@@ -692,16 +839,50 @@ fn issues_section(ui: &mut Ui, issues: &Result<Vec<Issue>, String>) {
                     meta.push_str(" · ");
                     meta.push_str(&label.name);
                 }
-                item(ui, issue.number, &issue.title, &meta, None, &issue.url);
+                item(
+                    ui,
+                    &format!("#{}", issue.number),
+                    &issue.title,
+                    &meta,
+                    None,
+                    &issue.url,
+                );
             }
         }
     }
 }
 
 /// Linha clicável de PR/issue; o clique abre a página no navegador.
+fn runs_section(ui: &mut Ui, runs: &Result<Vec<Run>, String>) {
+    section_title(ui, "CI · execuções recentes");
+    match runs {
+        Err(err) => error(ui, err),
+        Ok(runs) if runs.is_empty() => faint(ui, "nenhuma execução de GitHub Actions"),
+        Ok(runs) => {
+            for run in runs {
+                let ci = run.ci();
+                let meta = format!(
+                    "{} · {} · {}",
+                    run.workflow_name,
+                    run.head_branch,
+                    day(&run.created_at)
+                );
+                item(
+                    ui,
+                    "",
+                    &run.display_title,
+                    &meta,
+                    Some((ci.label(), ci.color())),
+                    &run.url,
+                );
+            }
+        }
+    }
+}
+
 fn item(
     ui: &mut Ui,
-    number: u64,
+    tag: &str,
     title: &str,
     meta: &str,
     status: Option<(&str, egui::Color32)>,
@@ -718,7 +899,7 @@ fn item(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("#{number}"))
+                    RichText::new(tag)
                         .font(theme::mono(11.5))
                         .color(theme::faint()),
                 );
@@ -834,8 +1015,7 @@ fn day(iso: &str) -> &str {
 }
 
 pub(super) fn open(url: &str) {
-    // Sem shell: a URL vai como argumento único.
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    proc::open_url(url);
 }
 
 fn gh_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, String> {
@@ -886,7 +1066,9 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
                             continue;
                         };
                         let key = (repo.clone(), kind);
-                        for item in fresh(seen.get(&key), &items) {
+                        let ids: Vec<u64> = items.iter().map(|i| i.number).collect();
+                        let new = fresh(seen.get(&key), &ids);
+                        for item in items.iter().filter(|i| new.contains(&i.number)) {
                             let what = if kind == "pr" {
                                 "Novo PR"
                             } else {
@@ -897,7 +1079,32 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
                                 &format!("#{} {} — {}", item.number, item.title, item.author.login),
                             );
                         }
-                        seen.insert(key, items.iter().map(|i| i.number).collect());
+                        seen.insert(key, ids.into_iter().collect());
+                    }
+                    if cfg.ci {
+                        let Ok(runs) = gh_json::<Vec<Run>>(&[
+                            "run", "list", "-R", repo, "--limit", "20", "--json", RUN_FIELDS,
+                        ]) else {
+                            errors += 1;
+                            continue;
+                        };
+                        // Guarda só as falhas: uma execução vista rodando e que falha
+                        // depois ainda gera aviso.
+                        let failed: Vec<&Run> =
+                            runs.iter().filter(|r| r.ci() == Ci::Failed).collect();
+                        let ids: Vec<u64> = failed.iter().map(|r| r.database_id).collect();
+                        let key = (repo.clone(), "ci");
+                        let new = fresh(seen.get(&key), &ids);
+                        for run in failed.iter().filter(|r| new.contains(&r.database_id)) {
+                            notify(
+                                &format!("CI falhou em {repo}"),
+                                &format!(
+                                    "{} · {} — {}",
+                                    run.workflow_name, run.head_branch, run.display_title
+                                ),
+                            );
+                        }
+                        seen.insert(key, ids.into_iter().collect());
                     }
                 }
                 let now = chrono::Local::now().format("%H:%M");
@@ -920,17 +1127,15 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
 }
 
 /// Itens que não estavam na leitura anterior; sem leitura anterior, nenhum.
-fn fresh<'a>(old: Option<&HashSet<u64>>, items: &'a [Item]) -> Vec<&'a Item> {
+fn fresh(old: Option<&HashSet<u64>>, ids: &[u64]) -> Vec<u64> {
     match old {
-        Some(old) => items.iter().filter(|i| !old.contains(&i.number)).collect(),
+        Some(old) => ids.iter().copied().filter(|id| !old.contains(id)).collect(),
         None => Vec::new(),
     }
 }
 
 fn notify(title: &str, body: &str) {
-    let _ = std::process::Command::new("notify-send")
-        .args(["-a", "DevStation", "-i", "devstation", title, body])
-        .spawn();
+    proc::notify(title, body.to_string());
 }
 
 #[cfg(test)]
@@ -948,16 +1153,32 @@ mod tests {
 
     #[test]
     fn fresh_seeds_first_then_reports_new() {
-        let item = |number| Item {
-            number,
-            title: String::new(),
-            author: Author::default(),
-        };
-        let items = vec![item(1), item(2)];
-        assert!(fresh(None, &items).is_empty());
+        assert!(fresh(None, &[1, 2]).is_empty());
         let old: HashSet<u64> = [1].into();
-        let new: Vec<u64> = fresh(Some(&old), &items).iter().map(|i| i.number).collect();
-        assert_eq!(new, vec![2]);
+        assert_eq!(fresh(Some(&old), &[1, 2]), vec![2]);
+    }
+
+    #[test]
+    fn rolls_up_ci_checks() {
+        let check = |status: Option<&str>, conclusion: Option<&str>| Check {
+            status: status.map(Into::into),
+            conclusion: conclusion.map(Into::into),
+            state: None,
+        };
+        assert_eq!(rollup(&[]), None);
+        let ok = check(Some("COMPLETED"), Some("SUCCESS"));
+        assert_eq!(rollup(std::slice::from_ref(&ok)), Some(Ci::Ok));
+        assert_eq!(
+            rollup(&[ok.clone(), check(Some("IN_PROGRESS"), None)]),
+            Some(Ci::Running)
+        );
+        assert_eq!(
+            rollup(&[ok, check(Some("COMPLETED"), Some("FAILURE"))]),
+            Some(Ci::Failed)
+        );
+        let json = r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#;
+        let runs: Vec<Run> = serde_json::from_str(json).unwrap();
+        assert_eq!(runs[0].ci(), Ci::Failed);
     }
 
     use super::*;

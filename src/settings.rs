@@ -24,6 +24,14 @@ pub struct Settings {
     /// Favoritos fixados no topo: caminhos locais e `dono/nome` do GitHub.
     pub repo_favorites: Vec<String>,
     pub github_favorites: Vec<String>,
+    /// Comando do editor padrão (ex.: `code`, `antigravity`, `trae`).
+    pub editor: String,
+    /// Avisos do Monitor (CPU, temperatura, disco).
+    pub monitor_alerts: bool,
+    /// Procurar versão nova nas releases do GitHub.
+    pub check_updates: bool,
+    /// Última versão já avisada, para não repetir a notificação.
+    pub update_notified: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +40,8 @@ pub struct WatchConfig {
     pub enabled: bool,
     pub prs: bool,
     pub issues: bool,
+    /// Avisa quando um workflow do GitHub Actions falha.
+    pub ci: bool,
     /// Intervalo entre verificações, em minutos.
     pub minutes: u32,
     /// Projetos observados, como `dono/nome`.
@@ -44,6 +54,7 @@ impl Default for WatchConfig {
             enabled: false,
             prs: true,
             issues: true,
+            ci: true,
             minutes: 5,
             repos: Vec::new(),
         }
@@ -62,6 +73,10 @@ impl Default for Settings {
             github_watch: WatchConfig::default(),
             repo_favorites: Vec::new(),
             github_favorites: Vec::new(),
+            editor: "code".to_string(),
+            monitor_alerts: true,
+            check_updates: true,
+            update_notified: String::new(),
         }
     }
 }
@@ -113,6 +128,10 @@ mod tests {
             github_watch: super::WatchConfig::default(),
             repo_favorites: vec!["/tmp/a".to_string()],
             github_favorites: Vec::new(),
+            editor: "zed".to_string(),
+            monitor_alerts: false,
+            check_updates: false,
+            update_notified: "0.2.0".to_string(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

@@ -13,6 +13,7 @@ const COOLDOWN: Duration = Duration::from_secs(5 * 60);
 // shortcut: limiares fixos no código; mover para settings se alguém pedir.
 #[derive(Default)]
 pub(crate) struct Alerts {
+    pub(crate) enabled: bool,
     cpu: Option<Instant>,
     temp: Option<Instant>,
     disk: Option<Instant>,
@@ -26,8 +27,15 @@ enum Kind {
 }
 
 impl Alerts {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn check(&mut self, snap: &Snapshot) {
-        if snap.error.is_some() {
+        if !self.enabled || snap.error.is_some() {
             return;
         }
         for (kind, title, body) in issues(snap) {

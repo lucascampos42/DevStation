@@ -10,7 +10,9 @@ use eframe::egui;
 use crate::proc;
 use crate::ui::modals::ConfirmRequest;
 
+mod clean;
 mod github;
+mod tasks;
 mod ui;
 
 /// Até onde descer procurando pastas `.git`.
@@ -37,13 +39,14 @@ pub(crate) struct Changes {
     pub(crate) current: String,
     /// Página do repo no GitHub, quando o `origin` aponta para lá.
     pub(crate) web: Option<String>,
+    /// Última execução de CI da branch atual no GitHub.
+    pub(crate) ci: Option<github::Run>,
     pub(crate) upstream: bool,
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
     pub(crate) stashes: usize,
-    /// Justfile do projeto e suas receitas públicas, se houver.
-    pub(crate) justfile: Option<String>,
-    pub(crate) recipes: Vec<String>,
+    /// just, npm, make e cargo encontrados no projeto.
+    pub(crate) tasks: Vec<tasks::Task>,
     pub(crate) dir: String,
     pub(crate) compose: Option<String>,
     pub(crate) error: Option<String>,
@@ -69,11 +72,16 @@ pub(crate) struct Repos {
     pub(crate) favorites: Vec<String>,
     pub(crate) github: github::GitHub,
     commit_msg: String,
+    /// Comando do editor padrão, vindo de Configurações.
+    pub(crate) editor: String,
     new_branch: String,
     filter: String,
     show_just: bool,
-    /// Saída da última receita do just: (receita, texto, ainda rodando).
-    just_output: Arc<Mutex<Option<(String, String, bool)>>>,
+    show_clean: bool,
+    /// Resultado da varredura de limpeza: None enquanto calcula.
+    clean: Arc<Mutex<Option<Vec<clean::Candidate>>>>,
+    clean_pick: std::collections::HashSet<PathBuf>,
+    pending_clean: Option<Vec<PathBuf>>,
     ctx: egui::Context,
 }
 
@@ -96,10 +104,14 @@ impl Repos {
             pending: None,
             favorites: Vec::new(),
             commit_msg: String::new(),
+            editor: "code".to_string(),
             new_branch: String::new(),
             filter: String::new(),
             show_just: false,
-            just_output: Arc::default(),
+            show_clean: false,
+            clean: Arc::default(),
+            clean_pick: Default::default(),
+            pending_clean: None,
             github: github::GitHub::new(ctx.clone()),
             ctx,
         };
@@ -286,25 +298,100 @@ impl Repos {
         });
     }
 
-    pub(crate) fn run_just(&mut self, justfile: &str, recipe: &str) {
-        let out = self.just_output.clone();
+    /// Roda a tarefa num terminal novo, na pasta do repo, esperando Enter ao fim.
+    pub(crate) fn run_task(&mut self, dir: &str, task: &tasks::Task) {
+        let args: Vec<&str> = task.args.iter().map(String::as_str).collect();
+        let argv = proc::hold_open(&task.program, &args);
+        let result = proc::spawn_in_terminal(&argv, Some(dir));
+        self.say(format!(
+            "{} {}: {}",
+            task.group,
+            task.label,
+            result.unwrap_or_else(|e| e)
+        ));
+    }
+
+    pub(crate) fn open_terminal(&mut self, dir: &str) {
+        #[cfg(windows)]
+        let shell = "powershell".to_string();
+        #[cfg(not(windows))]
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
+        let result = proc::spawn_in_terminal(&[shell], Some(dir));
+        self.say(result.unwrap_or_else(|e| e));
+    }
+
+    pub(crate) fn open_editor(&mut self, dir: &str) {
+        let result = proc::open_in_editor(&self.editor, dir);
+        self.say(result.unwrap_or_else(|e| e));
+    }
+
+    fn repo_paths(&self) -> Vec<PathBuf> {
+        self.entries().into_iter().map(|r| r.path).collect()
+    }
+
+    pub(crate) fn scan_clean(&mut self) {
+        let slot = self.clean.clone();
         let ctx = self.ctx.clone();
-        let (justfile, recipe) = (justfile.to_string(), recipe.to_string());
-        if let Ok(mut guard) = out.lock() {
-            *guard = Some((recipe.clone(), String::new(), true));
+        let repos = self.repo_paths();
+        self.clean_pick.clear();
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
         }
         std::thread::spawn(move || {
-            // Com --justfile, o just roda na pasta do próprio justfile.
-            let text = match proc::run_combined("just", &["--justfile", &justfile, &recipe]) {
-                Ok(text) if text.trim().is_empty() => "(sem saída)".to_string(),
-                Ok(text) => text,
-                Err(err) => format!("falhou: {err:#}"),
-            };
-            if let Ok(mut guard) = out.lock() {
-                *guard = Some((recipe, text, false));
+            let found = clean::find(&repos);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(found);
             }
             ctx.request_repaint();
         });
+    }
+
+    pub(crate) fn ask_clean(&mut self, paths: Vec<PathBuf>, total: u64) {
+        self.confirm = Some(ConfirmRequest {
+            heading: format!("Apagar {} pasta(s)?", paths.len()),
+            body: format!(
+                "Libera {}. São pastas geradas (build, dependências, virtualenv) e \
+                 voltam no próximo build ou install.",
+                crate::format::fmt_bytes(total)
+            ),
+            action: "Apagar".to_string(),
+            danger: true,
+        });
+        self.pending_clean = Some(paths);
+    }
+
+    fn run_clean(&mut self, paths: Vec<PathBuf>) {
+        let repos = self.repo_paths();
+        let message = self.message.clone();
+        let slot = self.clean.clone();
+        let ctx = self.ctx.clone();
+        self.clean_pick.clear();
+        self.say("Apagando…".to_string());
+        std::thread::spawn(move || {
+            let errors: Vec<String> = paths
+                .iter()
+                .filter_map(|p| clean::remove(p, &repos).err())
+                .collect();
+            let text = if errors.is_empty() {
+                format!("Limpeza: {} pasta(s) apagada(s)", paths.len())
+            } else {
+                format!("Limpeza com falhas: {}", errors.join("; "))
+            };
+            let found = clean::find(&repos);
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(found);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn say(&self, text: String) {
+        if let Ok(mut guard) = self.message.lock() {
+            *guard = Some(text);
+        }
     }
 
     fn load_changes(&mut self, path: PathBuf) {
@@ -487,16 +574,14 @@ fn read_changes(path: &Path) -> Changes {
     if let Ok(raw) = proc::run("git", &["-C", &dir, "stash", "list"]) {
         changes.stashes = raw.lines().count();
     }
-    if let Some(file) = ["justfile", "Justfile", ".justfile"]
-        .iter()
-        .map(|name| path.join(name))
-        .find(|file| file.is_file())
+    changes.tasks = tasks::discover(path);
+    if let Some(slug) = changes
+        .web
+        .as_deref()
+        .and_then(|w| w.strip_prefix("https://github.com/"))
+        && !changes.current.is_empty()
     {
-        let file = file.display().to_string();
-        if let Ok(raw) = proc::run("just", &["--justfile", &file, "--summary"]) {
-            changes.recipes = raw.split_whitespace().map(str::to_string).collect();
-        }
-        changes.justfile = Some(file);
+        changes.ci = github::last_run(slug, &changes.current);
     }
     if let Ok(raw) = proc::run("git", &["-C", &dir, "branch", "--format=%(refname:short)"]) {
         changes.branches = raw

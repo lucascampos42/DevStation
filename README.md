@@ -23,8 +23,9 @@ um módulo, com a mesma interface nativa, leve e sem Electron.
 | **Monitor** | CPU (total e por núcleo), memória e swap, GPU, discos com I/O, rede, temperaturas, processos, portas em escuta e uptime; avisa por notificação quando CPU, temperatura ou disco passam do limite |
 | **Docker** | Containers, imagens e volumes; logs, stats e ações (iniciar, parar, reiniciar, remover, limpar sem uso) |
 | **Sistema** | Três abas: **Atualizações** (pacman e flatpak, contagem de pacotes, limpeza de cache, órfãos e journal), **Ferramentas** (versões no PATH e serviços systemd com falha) e **Logs** (erros do journal no boot). Ações privilegiadas usam `pkexec` |
-| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo |
-| **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs e issues abertos e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
+| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo; abrir no editor ou terminal; **Tarefas** (just, npm/pnpm/yarn/bun, make, cargo) rodam num terminal; status do CI da branch; **Limpeza** de `target/`, `node_modules/` e venvs |
+| **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs (com status de CI), execuções recentes do GitHub Actions, issues abertas e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
+| **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), avisos do Monitor e do GitHub (PRs, issues e falhas de CI) |
 | **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
 
 O monitor amostra o sistema uma vez por segundo numa thread própria. Docker,
@@ -38,6 +39,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 - `Ctrl+1` … `Ctrl+6`: abre Monitor, Repositórios, GitHub, Docker, Histórico de IA ou Sistema
 - `Ctrl+K`: busca global de módulo, repositório, container ou conversa
+- `Ctrl+,`: abre Configurações (editor padrão, notificações)
 - `Ctrl+R`: relê os dados do módulo aberto
 - No Histórico: `F5` recarrega, `F1` abre a ajuda e `Delete` move a conversa para a lixeira
 

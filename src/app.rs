@@ -17,20 +17,33 @@ use crate::{settings, theme};
 pub(crate) enum Module {
     Monitor,
     Docker,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     System,
     Repos,
     GitHub,
     History,
+    /// Fica no rodapé do menu, fora de `ALL`.
+    Settings,
 }
 
 impl Module {
-    pub(crate) const ALL: [Module; 6] = [
+    /// O módulo Sistema (pacman, flatpak, journal, systemd) só existe no Linux.
+    #[cfg(target_os = "linux")]
+    pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
         Module::Repos,
         Module::GitHub,
         Module::Docker,
         Module::History,
         Module::System,
+    ];
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) const ALL: &[Module] = &[
+        Module::Monitor,
+        Module::Repos,
+        Module::GitHub,
+        Module::Docker,
+        Module::History,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -41,6 +54,7 @@ impl Module {
             Module::Repos => "Repositórios",
             Module::GitHub => "GitHub",
             Module::History => "Histórico de IA",
+            Module::Settings => "Configurações",
         }
     }
 
@@ -52,6 +66,7 @@ impl Module {
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
             Module::History => "Conversas com agentes de código",
+            Module::Settings => "Editor padrão e notificações",
         }
     }
 
@@ -63,15 +78,18 @@ impl Module {
             Module::Repos => "repos",
             Module::GitHub => "github",
             Module::History => "history",
+            Module::Settings => "settings",
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Self {
-        if key == "tools" {
-            return Module::System;
+        let key = if key == "tools" { "system" } else { key };
+        if key == Module::Settings.key() {
+            return Module::Settings;
         }
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|module| module.key() == key)
             .unwrap_or(Module::Monitor)
     }
@@ -89,6 +107,9 @@ pub(crate) struct App {
     pub(crate) rail_expanded: bool,
     pub(crate) system_tab: usize,
     pub(crate) alerts: crate::alerts::Alerts,
+    pub(crate) check_updates: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) update: std::sync::Arc<std::sync::Mutex<Option<crate::update::Release>>>,
+    update_notified: String,
     pub(crate) palette_open: bool,
     pub(crate) palette_query: String,
     pub(crate) palette_focus: bool,
@@ -107,11 +128,15 @@ impl App {
         repos.github.orgs = settings.github_orgs.clone();
         repos.favorites = settings.repo_favorites.clone();
         repos.github.favorites = settings.github_favorites.clone();
+        repos.editor = settings.editor.clone();
         repos.github.set_watch_config(settings.github_watch.clone());
         let tools = Tools::new(ctx.clone());
         let system = System::new(ctx.clone());
         let history = History::new(&ctx);
         let rail_expanded = settings.rail_expanded;
+        let check_updates =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(settings.check_updates));
+        let update = crate::update::spawn(check_updates.clone(), ctx.clone());
         Self {
             module: Module::from_key(&settings.module),
             theme,
@@ -123,7 +148,10 @@ impl App {
             history,
             rail_expanded,
             system_tab: 0,
-            alerts: crate::alerts::Alerts::default(),
+            alerts: crate::alerts::Alerts::new(settings.monitor_alerts),
+            check_updates,
+            update,
+            update_notified: settings.update_notified.clone(),
             palette_open: false,
             palette_query: String::new(),
             palette_focus: false,
@@ -158,6 +186,12 @@ impl App {
             github_watch: self.repos.github.watch_config(),
             repo_favorites: self.repos.favorites.clone(),
             github_favorites: self.repos.github.favorites.clone(),
+            editor: self.repos.editor.clone(),
+            monitor_alerts: self.alerts.enabled,
+            check_updates: self
+                .check_updates
+                .load(std::sync::atomic::Ordering::Relaxed),
+            update_notified: self.update_notified.clone(),
         }
     }
 
@@ -193,18 +227,21 @@ impl App {
             egui::Key::Num5,
             egui::Key::Num6,
         ];
-        if let Some(index) = DIGITS
+        if let Some(module) = DIGITS
             .iter()
             .position(|key| self.ctx.input(|i| i.key_pressed(*key)))
+            .and_then(|index| Module::ALL.get(index))
         {
-            self.module = Module::ALL[index];
+            self.module = *module;
+        } else if self.ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
+            self.module = Module::Settings;
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::K)) {
             self.palette_open = true;
             self.palette_focus = true;
             self.palette_query.clear();
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::R)) && !self.ctx.text_edit_focused() {
             match self.module {
-                Module::Monitor => {}
+                Module::Monitor | Module::Settings => {}
                 Module::Docker => self.docker.refresh(),
                 Module::System => {
                     self.system.refresh();
@@ -240,6 +277,7 @@ impl eframe::App for App {
         self.content_panel(ui);
         self.palette();
         self.watch_alerts();
+        self.watch_update();
         crate::ui::widgets::click_ripple(&self.ctx);
     }
 }
@@ -251,7 +289,8 @@ impl App {
             return;
         }
         let mut items: Vec<crate::ui::palette::Item> = Module::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .map(|module| crate::ui::palette::Item {
                 label: module.title().to_string(),
                 detail: module.hint().to_string(),
@@ -306,6 +345,20 @@ impl App {
         }
     }
 
+    /// Avisa uma vez por versão nova; o selo no cabeçalho fica até atualizar.
+    fn watch_update(&mut self) {
+        let release = self.update.lock().ok().and_then(|guard| guard.clone());
+        if let Some(release) = release
+            && release.version != self.update_notified
+        {
+            crate::proc::notify(
+                "DevStation: versão nova",
+                format!("A versão {} está disponível no GitHub.", release.version),
+            );
+            self.update_notified = release.version;
+        }
+    }
+
     fn watch_alerts(&mut self) {
         if let Some(snap) = self.monitor.snapshot() {
             self.alerts.check(&snap);
@@ -335,7 +388,7 @@ mod tests {
         for expanded in [true, false] {
             app.rail_expanded = expanded;
             for size in [egui::vec2(900.0, 600.0), egui::vec2(1280.0, 820.0)] {
-                for module in Module::ALL {
+                for module in Module::ALL.iter().copied() {
                     app.module = module;
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),

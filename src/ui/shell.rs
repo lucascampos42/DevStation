@@ -36,7 +36,7 @@ impl App {
                         self.rail_expanded = !self.rail_expanded;
                     }
                     ui.add_space(12.0);
-                    for (index, module) in Module::ALL.into_iter().enumerate() {
+                    for (index, module) in Module::ALL.iter().copied().enumerate() {
                         // Separa operação (monitor, repos, docker) de histórico e manutenção.
                         if index == 4 {
                             let (rect, _) = ui
@@ -63,6 +63,23 @@ impl App {
                         }
                         ui.add_space(6.0);
                     }
+                    // Configurações no rodapé do menu.
+                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        if module_button(
+                            ui,
+                            Module::Settings,
+                            0,
+                            self.module == Module::Settings,
+                            show_labels,
+                            label_alpha,
+                            inner,
+                        )
+                        .clicked()
+                        {
+                            self.module = Module::Settings;
+                        }
+                    });
                 });
                 let rect = ui.max_rect();
                 ui.painter().vline(
@@ -97,6 +114,25 @@ impl App {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(20.0);
+                        let release = self.update.lock().ok().and_then(|guard| guard.clone());
+                        if let Some(release) = release {
+                            let text = RichText::new(format!("Nova versão {}", release.version))
+                                .font(theme::ui(12.5))
+                                .color(theme::accent());
+                            if ui
+                                .add(
+                                    egui::Button::new(text)
+                                        .fill(theme::accent_soft())
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(8),
+                                )
+                                .on_hover_text("Abrir a página da release no GitHub")
+                                .clicked()
+                            {
+                                crate::proc::open_url(&release.url);
+                            }
+                            ui.add_space(10.0);
+                        }
                         if theme_switch(ui, &mut self.theme) {
                             let ctx = self.ctx.clone();
                             ctx.set_theme(self.theme);
@@ -185,9 +221,11 @@ impl App {
                         );
                         ui.add_space(14.0);
                         ui.label(
-                            RichText::new("Ctrl+1…6 troca de módulo · Ctrl+R relê")
-                                .font(theme::mono(11.5))
-                                .color(theme::faint()),
+                            RichText::new(
+                                "Ctrl+1…6 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
+                            )
+                            .font(theme::mono(11.5))
+                            .color(theme::faint()),
                         );
                     });
                 });
@@ -219,6 +257,7 @@ impl App {
                     glow.gamma_multiply(0.6),
                 );
                 match self.module {
+                    Module::Settings => self.settings_ui(ui),
                     Module::Monitor => self.monitor.ui(ui),
                     Module::Docker => self.docker.ui(ui),
                     Module::System => {
@@ -402,12 +441,11 @@ fn module_button(
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!(
-            "{}\n{} · Ctrl+{}",
-            module.title(),
-            module.hint(),
-            index + 1
-        ));
+        .on_hover_text(if module == Module::Settings {
+            format!("{}\n{} · Ctrl+,", module.title(), module.hint())
+        } else {
+            format!("{}\n{} · Ctrl+{}", module.title(), module.hint(), index + 1)
+        });
 
     let bg = if active {
         Some(theme::accent_soft())
@@ -548,6 +586,15 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
             ));
             for p in [a, b, d] {
                 painter.circle(p, 2.2, theme::bg(), stroke);
+            }
+        }
+        Module::Settings => {
+            // Engrenagem: círculo com oito dentes.
+            painter.circle_stroke(c, 4.5, stroke);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = egui::vec2(a.cos(), a.sin());
+                painter.line_segment([c + dir * 5.5, c + dir * 8.0], stroke);
             }
         }
         Module::History => {

@@ -66,12 +66,23 @@ impl Monitor {
                         });
 
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
-                        let half = ((total - GAP) / 2.0).floor();
-                        ui.horizontal_top(|ui| {
-                            procs_card(ui, half, ROW_H, &snap, &mut self.show_procs);
-                            ui.add_space(GAP - ui.spacing().item_spacing.x);
-                            ports_card(ui, total - GAP - half, ROW_H, &snap, &mut self.show_ports);
-                        });
+                        // Portas vêm do `ss`: fora do Linux o cartão não existe.
+                        if cfg!(target_os = "linux") {
+                            let half = ((total - GAP) / 2.0).floor();
+                            ui.horizontal_top(|ui| {
+                                procs_card(ui, half, ROW_H, &snap, &mut self.show_procs);
+                                ui.add_space(GAP - ui.spacing().item_spacing.x);
+                                ports_card(
+                                    ui,
+                                    total - GAP - half,
+                                    ROW_H,
+                                    &snap,
+                                    &mut self.show_ports,
+                                );
+                            });
+                        } else {
+                            procs_card(ui, total, ROW_H, &snap, &mut self.show_procs);
+                        }
 
                         if self.show_procs || self.show_ports {
                             self.detail_windows(ui.ctx(), &snap);
@@ -294,12 +305,10 @@ impl Monitor {
         if let Some(pid) = target {
             if self.confirm_kill == Some(pid) {
                 self.confirm_kill = None;
-                self.kill_msg = Some(
-                    match crate::proc::run("kill", &["-TERM", &pid.to_string()]) {
-                        Ok(_) => format!("SIGTERM enviado ao PID {pid}"),
-                        Err(err) => format!("Falha ao encerrar {pid}: {err}"),
-                    },
-                );
+                self.kill_msg = Some(match crate::proc::terminate(pid) {
+                    Ok(_) => format!("Pedido de encerramento enviado ao PID {pid}"),
+                    Err(err) => format!("Falha ao encerrar {pid}: {err}"),
+                });
             } else {
                 self.confirm_kill = Some(pid);
             }

@@ -219,6 +219,13 @@ impl Docker {
                 }
                 ui.add_space(4.0);
                 if container.running() {
+                    if button(ui, "Shell", false)
+                        .on_hover_text("Abre um terminal dentro do container (docker exec -it)")
+                        .clicked()
+                    {
+                        self.open_shell(&container.id);
+                    }
+                    ui.add_space(4.0);
                     if button(ui, "Parar", false).clicked() {
                         self.ask(Action::Stop(container.id.clone()), &container.name);
                     }

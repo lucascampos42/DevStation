@@ -339,28 +339,7 @@ fn open_in_terminal(session: &Session) -> Result<String, String> {
     };
     let project = session.project.trim();
     let dir = (!project.is_empty() && std::path::Path::new(project).is_dir()).then_some(project);
-    const TERMINALS: [(&str, &[&str]); 7] = [
-        ("xdg-terminal-exec", &[]),
-        ("kgx", &["--"]),
-        ("gnome-terminal", &["--"]),
-        ("konsole", &["-e"]),
-        ("alacritty", &["-e"]),
-        ("kitty", &[]),
-        ("xterm", &["-e"]),
-    ];
-    for (program, prefix) in TERMINALS {
-        let mut command = std::process::Command::new(program);
-        command.args(prefix).args(&argv);
-        if let Some(dir) = dir {
-            command.current_dir(dir);
-        }
-        match command.spawn() {
-            Ok(_) => return Ok(format!("Abrindo no terminal ({program})")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("Falha ao abrir {program}: {err}")),
-        }
-    }
-    Err("Nenhum terminal encontrado".to_string())
+    crate::proc::spawn_in_terminal(&argv, dir)
 }
 
 pub(crate) fn empty_detail(ui: &mut Ui) {

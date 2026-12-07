@@ -17,16 +17,23 @@ impl Repos {
             match confirm(&ctx, &request) {
                 Some(true) => {
                     self.confirm = None;
-                    if let Some(job) = self.pending.take() {
+                    if let Some(paths) = self.pending_clean.take() {
+                        self.run_clean(paths);
+                    } else if let Some(job) = self.pending.take() {
                         self.run_compose(job);
                     }
                 }
                 Some(false) => {
                     self.confirm = None;
                     self.pending = None;
+                    self.pending_clean = None;
                 }
                 None => {}
             }
+        }
+
+        if self.show_clean {
+            self.clean_window(&ctx);
         }
 
         let mut refresh = false;
@@ -61,6 +68,14 @@ impl Repos {
                         .clicked()
                     {
                         reopen = true;
+                    }
+                    if ui
+                        .add(button("Limpeza", false))
+                        .on_hover_text("target/, node_modules/, venvs: quanto ocupam e apagar")
+                        .clicked()
+                    {
+                        self.show_clean = true;
+                        self.scan_clean();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let scan = self
@@ -241,17 +256,30 @@ impl Repos {
                 },
                 theme::accent_soft(),
             );
-            if let Some(justfile) = &changes.justfile {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(button(&format!("just · {}", changes.recipes.len()), false))
-                        .on_hover_text(justfile)
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(button("Abrir no editor", false))
+                    .on_hover_text(format!("{} {}", self.editor, changes.dir))
+                    .clicked()
+                {
+                    self.open_editor(&changes.dir);
+                }
+                if ui
+                    .add(button("Terminal", false))
+                    .on_hover_text("Abre um terminal na pasta do repositório")
+                    .clicked()
+                {
+                    self.open_terminal(&changes.dir);
+                }
+                if !changes.tasks.is_empty()
+                    && ui
+                        .add(button(&format!("Tarefas · {}", changes.tasks.len()), false))
+                        .on_hover_text("just, npm, make e cargo")
                         .clicked()
-                    {
-                        self.show_just = true;
-                    }
-                });
-            }
+                {
+                    self.show_just = true;
+                }
+            });
         });
         ui.add_space(4.0);
         ui.label(
@@ -267,10 +295,8 @@ impl Repos {
                     .color(theme::dim()),
             );
         }
-        if self.show_just
-            && let Some(justfile) = &changes.justfile
-        {
-            self.just_window(ui.ctx(), justfile, &changes.recipes);
+        if self.show_just {
+            self.tasks_window(ui.ctx(), changes);
         }
         if let Some(error) = &changes.error {
             ui.add_space(10.0);
@@ -504,6 +530,25 @@ impl Repos {
                 {
                     github::open(&format!("{web}/pulls"));
                 }
+                if let Some(run) = &changes.ci {
+                    let ci = run.ci();
+                    let text = RichText::new(format!("{} · {}", ci.label(), run.workflow()))
+                        .font(theme::ui(12.5))
+                        .color(ci.color());
+                    if ui
+                        .add(
+                            egui::Button::new(text)
+                                .fill(theme::raised())
+                                .stroke(Stroke::new(1.0, theme::hairline()))
+                                .corner_radius(8)
+                                .min_size(Vec2::new(0.0, 26.0)),
+                        )
+                        .on_hover_text("Última execução de CI desta branch · abrir no GitHub")
+                        .clicked()
+                    {
+                        github::open(run.url());
+                    }
+                }
             }
             ui.separator();
             if ui
@@ -566,11 +611,111 @@ impl Repos {
         }
     }
 
-    fn just_window(&mut self, ctx: &egui::Context, justfile: &str, recipes: &[String]) {
-        let output = self.just_output.lock().ok().and_then(|guard| guard.clone());
-        let running = output.as_ref().is_some_and(|(_, _, running)| *running);
+    fn clean_window(&mut self, ctx: &egui::Context) {
+        let found = self.clean.lock().ok().and_then(|guard| guard.clone());
+        let mut open = self.show_clean;
+        let mut delete = None;
+        let mut rescan = false;
+        egui::Window::new("Limpeza de pastas geradas")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(600.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let Some(found) = &found else {
+                    ui.label(RichText::new("Calculando tamanhos…").color(theme::dim()));
+                    return;
+                };
+                if found.is_empty() {
+                    ui.label(
+                        RichText::new("Nada para limpar nos repositórios varridos.")
+                            .color(theme::dim()),
+                    );
+                    return;
+                }
+                let total: u64 = found.iter().map(|c| c.size).sum();
+                ui.label(
+                    RichText::new(format!(
+                        "{} pasta(s) · {} no total",
+                        found.len(),
+                        crate::format::fmt_bytes(total)
+                    ))
+                    .color(theme::dim()),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("clean-grid")
+                            .num_columns(4)
+                            .striped(true)
+                            .spacing([14.0, 6.0])
+                            .show(ui, |ui| {
+                                for item in found {
+                                    let mut on = self.clean_pick.contains(&item.path);
+                                    if ui.checkbox(&mut on, "").changed() {
+                                        if on {
+                                            self.clean_pick.insert(item.path.clone());
+                                        } else {
+                                            self.clean_pick.remove(&item.path);
+                                        }
+                                    }
+                                    ui.label(RichText::new(&item.repo).font(theme::ui(12.5)));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {}",
+                                            item.path
+                                                .file_name()
+                                                .unwrap_or_default()
+                                                .to_string_lossy(),
+                                            item.kind
+                                        ))
+                                        .font(theme::mono(11.0))
+                                        .color(theme::faint()),
+                                    );
+                                    ui.label(
+                                        RichText::new(crate::format::fmt_bytes(item.size))
+                                            .font(theme::mono(11.5)),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                ui.add_space(10.0);
+                let picked: Vec<&crate::modules::repos::clean::Candidate> = found
+                    .iter()
+                    .filter(|c| self.clean_pick.contains(&c.path))
+                    .collect();
+                let size: u64 = picked.iter().map(|c| c.size).sum();
+                ui.horizontal(|ui| {
+                    if ui.add(button("Marcar tudo", false)).clicked() {
+                        self.clean_pick = found.iter().map(|c| c.path.clone()).collect();
+                    }
+                    if ui.add(button("Recalcular", false)).clicked() {
+                        rescan = true;
+                    }
+                    let label = format!("Apagar selecionadas ({})", crate::format::fmt_bytes(size));
+                    if ui
+                        .add_enabled(!picked.is_empty(), button(&label, true))
+                        .clicked()
+                    {
+                        delete = Some((picked.iter().map(|c| c.path.clone()).collect(), size));
+                    }
+                });
+            });
+        self.show_clean = open;
+        if rescan {
+            self.scan_clean();
+        }
+        if let Some((paths, size)) = delete {
+            self.ask_clean(paths, size);
+        }
+    }
+
+    fn tasks_window(&mut self, ctx: &egui::Context, changes: &Changes) {
         let mut run = None;
-        egui::Window::new("Receitas do just")
+        egui::Window::new("Tarefas do projeto")
             .open(&mut self.show_just)
             .collapsible(false)
             .resizable(true)
@@ -578,47 +723,39 @@ impl Repos {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(justfile)
-                        .font(theme::mono(10.5))
-                        .color(theme::faint()),
+                    RichText::new("Clique para rodar num terminal novo, na pasta do repositório.")
+                        .font(theme::ui(12.0))
+                        .color(theme::dim()),
                 );
                 ui.add_space(8.0);
-                if recipes.is_empty() {
-                    ui.label(RichText::new("nenhuma receita pública").color(theme::faint()));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for recipe in recipes {
-                        if ui
-                            .add_enabled(!running, button(recipe, false))
-                            .on_hover_text(format!(
-                                "Executa a receita '{recipe}' do justfile\njust {recipe}"
-                            ))
-                            .clicked()
-                        {
-                            run = Some(recipe.clone());
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for group in ["just", "npm", "make", "cargo"] {
+                            let tasks: Vec<_> =
+                                changes.tasks.iter().filter(|t| t.group == group).collect();
+                            if tasks.is_empty() {
+                                continue;
+                            }
+                            section_title(ui, group);
+                            ui.horizontal_wrapped(|ui| {
+                                for task in tasks {
+                                    let hover = format!("{} {}", task.program, task.args.join(" "));
+                                    if ui
+                                        .add(button(&task.label, false))
+                                        .on_hover_text(hover)
+                                        .clicked()
+                                    {
+                                        run = Some(task.clone());
+                                    }
+                                }
+                            });
+                            ui.add_space(10.0);
                         }
-                    }
-                });
-                if let Some((recipe, text, running)) = &output {
-                    ui.add_space(10.0);
-                    section_title(
-                        ui,
-                        &if *running {
-                            format!("just {recipe} · rodando…")
-                        } else {
-                            format!("just {recipe}")
-                        },
-                    );
-                    egui::ScrollArea::vertical()
-                        .max_height(320.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(text).font(theme::mono(11.0)));
-                        });
-                }
+                    });
             });
-        if let Some(recipe) = run {
-            self.run_just(justfile, &recipe);
+        if let Some(task) = run {
+            self.run_task(&changes.dir, &task);
         }
     }
 }

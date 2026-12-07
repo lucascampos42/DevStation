@@ -1,15 +1,20 @@
 mod alerts;
 mod app;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod format;
 mod modules;
 mod proc;
 mod settings;
 mod theme;
 mod ui;
+mod update;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "linux")]
+    desktop::install();
     let settings = settings::Settings::load();
     let theme = app::theme_preference(&settings.theme);
     let size = settings.window.unwrap_or([1280.0, 820.0]);

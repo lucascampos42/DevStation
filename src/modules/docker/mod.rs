@@ -158,6 +158,27 @@ impl Docker {
         self.action.lock().ok().and_then(|guard| guard.clone())
     }
 
+    /// Abre um shell interativo dentro do container num terminal novo.
+    pub(crate) fn open_shell(&self, id: &str) {
+        // Script fixo: tenta bash e cai para sh (imagens alpine/distroless-lite).
+        let argv: Vec<String> = [
+            "docker",
+            "exec",
+            "-it",
+            id,
+            "sh",
+            "-c",
+            "command -v bash >/dev/null 2>&1 && exec bash || exec sh",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let text = crate::proc::spawn_in_terminal(&argv, None).unwrap_or_else(|e| e);
+        if let Ok(mut guard) = self.action.lock() {
+            *guard = Some(text);
+        }
+    }
+
     /// Relê as três listas agora, sem esperar o ciclo de 3 s.
     pub(crate) fn refresh(&self) {
         collect_once(self.lists.clone(), self.ctx.clone());

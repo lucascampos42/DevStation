@@ -29,12 +29,141 @@ pub(crate) fn run_combined(program: &str, args: &[&str]) -> anyhow::Result<Strin
     Ok(text)
 }
 
-/// Aviso na área de notificação do desktop; some sem `notify-send`.
+/// Aviso na área de notificação do desktop. Sem suporte, não faz nada.
 pub(crate) fn notify(title: &str, body: String) {
     let title = title.to_string();
     std::thread::spawn(move || {
-        let _ = run("notify-send", &["--app-name", "DevStation", &title, &body]);
+        #[cfg(target_os = "linux")]
+        {
+            // Caminho absoluto: funciona mesmo sem o cache de ícones atualizado.
+            let icon = crate::desktop::icon_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "devstation".to_string());
+            let _ = run(
+                "notify-send",
+                &["--app-name", "DevStation", "-i", &icon, &title, &body],
+            );
+        }
+        #[cfg(windows)]
+        {
+            // Balão do Windows via PowerShell; título e corpo vão como argumentos.
+            let script = "[void][Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms');\
+                $n=New-Object System.Windows.Forms.NotifyIcon;\
+                $n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;\
+                $n.ShowBalloonTip(8000,$args[0],$args[1],'Info');Start-Sleep 9;$n.Dispose()";
+            let _ = run(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    script,
+                    &title,
+                    &body,
+                ],
+            );
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = (title, body);
     });
+}
+
+/// O programa existe em alguma pasta do PATH?
+pub(crate) fn on_path(program: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| {
+        dir.join(program).is_file()
+            || (cfg!(windows) && dir.join(format!("{program}.exe")).is_file())
+    })
+}
+
+/// Abre a pasta no editor configurado (`comando [args…]`).
+pub(crate) fn open_in_editor(editor: &str, dir: &str) -> Result<String, String> {
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().ok_or("Nenhum editor configurado")?;
+    let args: Vec<&str> = parts.collect();
+    // Editores de terminal precisam de uma janela de terminal.
+    if matches!(program, "nvim" | "vim" | "hx" | "nano" | "micro") {
+        let mut argv = vec![program.to_string()];
+        argv.extend(args.iter().map(|a| a.to_string()));
+        argv.push(".".to_string());
+        return spawn_in_terminal(&argv, Some(dir));
+    }
+    Command::new(program)
+        .args(&args)
+        .arg(dir)
+        .spawn()
+        .map(|_| format!("Abrindo no {program}"))
+        .map_err(|err| format!("Falha ao abrir {program}: {err}"))
+}
+
+/// Abre um link ou uma pasta no programa padrão do sistema.
+pub(crate) fn open_url(target: &str) {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    // Sem shell: o alvo vai como argumento único.
+    let _ = Command::new(program).arg(target).spawn();
+}
+
+/// Encerra um processo pedindo que ele feche (SIGTERM / taskkill sem /F).
+pub(crate) fn terminate(pid: u32) -> anyhow::Result<String> {
+    let pid = pid.to_string();
+    #[cfg(windows)]
+    return run("taskkill", &["/PID", &pid]);
+    #[cfg(not(windows))]
+    return run("kill", &["-TERM", &pid]);
+}
+
+/// Linha de comando que roda `program args…` e espera Enter antes de fechar.
+pub(crate) fn hold_open(program: &str, args: &[&str]) -> Vec<String> {
+    #[cfg(windows)]
+    let prefix = ["cmd", "/k", program];
+    #[cfg(not(windows))]
+    // Script fixo; o programa e os argumentos chegam como "$@", nunca interpolados.
+    let prefix = [
+        "sh",
+        "-c",
+        "\"$@\"; printf '\\n[fim — Enter fecha] '; read _",
+        "sh",
+        program,
+    ];
+    prefix.iter().chain(args).map(|s| s.to_string()).collect()
+}
+
+/// Abre `argv` num emulador de terminal, tentando os mais comuns em ordem.
+pub(crate) fn spawn_in_terminal(argv: &[String], dir: Option<&str>) -> Result<String, String> {
+    #[cfg(windows)]
+    const TERMINALS: [(&str, &[&str]); 2] = [("wt", &[]), ("cmd", &["/c", "start", "", "/wait"])];
+    #[cfg(not(windows))]
+    const TERMINALS: [(&str, &[&str]); 7] = [
+        ("xdg-terminal-exec", &[]),
+        ("kgx", &["--"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("alacritty", &["-e"]),
+        ("kitty", &[]),
+        ("xterm", &["-e"]),
+    ];
+    for (program, prefix) in TERMINALS {
+        let mut command = Command::new(program);
+        command.args(prefix).args(argv);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(_) => return Ok(format!("Abrindo no terminal ({program})")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("Falha ao abrir {program}: {err}")),
+        }
+    }
+    Err("Nenhum terminal encontrado".to_string())
 }
 
 pub(crate) fn failure(out: &Output) -> anyhow::Error {
