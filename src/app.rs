@@ -195,6 +195,7 @@ impl App {
             } else {
                 Some(self.ctx.input(|i| i.content_rect().size()).into())
             },
+            accent: theme::accent_key().to_string(),
             module: self.module.key().to_string(),
             repos_root: self.repos.root.clone(),
             rail_expanded: self.rail_expanded,

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// `system`, `light` ou `dark`.
     pub theme: String,
+    /// Cor de destaque: blue, green, amber, purple ou pink.
+    pub accent: String,
     /// Largura e altura em pontos, como o egui informa.
     pub window: Option<[f32; 2]>,
     /// Chave do módulo aberto por último.
@@ -69,6 +71,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            accent: "blue".to_string(),
             window: None,
             module: "monitor".to_string(),
             repos_root: "~/development".to_string(),
@@ -126,6 +129,7 @@ mod tests {
     fn round_trips_and_fills_missing_fields() {
         let settings = Settings {
             theme: "light".to_string(),
+            accent: "green".to_string(),
             window: Some([1100.0, 700.0]),
             module: "docker".to_string(),
             repos_root: "~/dev".to_string(),

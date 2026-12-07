@@ -29,6 +29,7 @@ impl App {
                     .inner_margin(Margin::symmetric(28, 20))
                     .show(ui, |ui| {
                         ui.set_max_width(720.0);
+                        section(ui, "Aparência", |ui| self.appearance_ui(ui));
                         section(ui, "Editor padrão", |ui| self.editor_ui(ui));
                         section(ui, "Notificações", |ui| {
                             ui.checkbox(
@@ -93,6 +94,82 @@ impl App {
             });
     }
 
+    fn appearance_ui(&mut self, ui: &mut Ui) {
+        use egui::ThemePreference as T;
+        ui.label(RichText::new("Modo").color(theme::dim()));
+        ui.add_space(4.0);
+        let mut mode = self.theme;
+        ui.horizontal(|ui| {
+            for (value, label) in [
+                (T::System, "Seguir o sistema"),
+                (T::Light, "Claro"),
+                (T::Dark, "Escuro"),
+            ] {
+                if choice(ui, label, mode == value) {
+                    mode = value;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        ui.label(RichText::new("Cor de destaque").color(theme::dim()));
+        ui.add_space(4.0);
+        let mut accent = None;
+        ui.horizontal_wrapped(|ui| {
+            for (key, name, dark, light) in theme::ACCENTS {
+                let color = if theme::is_light() { light } else { dark };
+                let active = theme::accent_key() == key;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(96.0, 34.0), egui::Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    rect,
+                    9.0,
+                    if active || response.hovered() {
+                        theme::hover()
+                    } else {
+                        theme::raised()
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    9.0,
+                    Stroke::new(
+                        if active { 2.0 } else { 1.0 },
+                        if active { color } else { theme::hairline() },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().circle_filled(
+                    egui::pos2(rect.left() + 17.0, rect.center().y),
+                    7.0,
+                    color,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 31.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    theme::ui(12.5),
+                    theme::text(),
+                );
+                if response.clicked() {
+                    accent = Some(key);
+                }
+            }
+        });
+        let ctx = self.ctx.clone();
+        let mode_changed = mode != self.theme;
+        if mode_changed {
+            self.theme = mode;
+            ctx.set_theme(mode);
+        }
+        if let Some(key) = accent {
+            theme::set_accent(key);
+        }
+        if mode_changed || accent.is_some() {
+            theme::apply_palette(&ctx, theme::resolve(&ctx, self.theme));
+        }
+    }
+
     fn editor_ui(&mut self, ui: &mut Ui) {
         ui.label(
             RichText::new("Usado por \"Abrir no editor\" em Repositórios.")
@@ -140,6 +217,25 @@ impl App {
             );
         });
     }
+}
+
+fn choice(ui: &mut Ui, label: &str, active: bool) -> bool {
+    let text = RichText::new(label).font(theme::ui(12.5)).color(if active {
+        theme::accent()
+    } else {
+        theme::text()
+    });
+    ui.add(
+        egui::Button::new(text)
+            .fill(if active {
+                theme::accent_soft()
+            } else {
+                theme::raised()
+            })
+            .stroke(Stroke::new(1.0, theme::hairline()))
+            .corner_radius(8),
+    )
+    .clicked()
 }
 
 fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {

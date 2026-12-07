@@ -16,8 +16,6 @@ const DARK: Palette = Palette {
     dim: Color32::from_rgb(0x9c, 0xa3, 0xaf),
     // ≥ 5:1 sobre `panel` e `bg`: o texto pequeno precisa passar no AA.
     faint: Color32::from_rgb(0x82, 0x8a, 0x98),
-    accent: Color32::from_rgb(0x7c, 0x9c, 0xff),
-    accent_soft: Color32::from_rgba_premultiplied(0x16, 0x1c, 0x2e, 0x2e),
     danger: Color32::from_rgb(0xf0, 0x71, 0x6a),
 };
 
@@ -30,8 +28,6 @@ const LIGHT: Palette = Palette {
     text: Color32::from_rgb(0x19, 0x1b, 0x22),
     dim: Color32::from_rgb(0x4e, 0x55, 0x61),
     faint: Color32::from_rgb(0x5f, 0x66, 0x73),
-    accent: Color32::from_rgb(0x3d, 0x63, 0xdd),
-    accent_soft: Color32::from_rgba_premultiplied(0x06, 0x0a, 0x16, 0x1a),
     danger: Color32::from_rgb(0xc1, 0x40, 0x3a),
 };
 
@@ -44,8 +40,6 @@ struct Palette {
     text: Color32,
     dim: Color32,
     faint: Color32,
-    accent: Color32,
-    accent_soft: Color32,
     danger: Color32,
 }
 
@@ -88,11 +82,62 @@ pub fn dim() -> Color32 {
 pub fn faint() -> Color32 {
     palette().faint
 }
-pub fn accent() -> Color32 {
-    palette().accent
+/// Cores de destaque: (chave, nome, no escuro, no claro). O tom claro é mais
+/// fechado para o texto pequeno manter contraste sobre fundo branco.
+pub const ACCENTS: [(&str, &str, Color32, Color32); 5] = [
+    (
+        "blue",
+        "Azul",
+        Color32::from_rgb(0x7c, 0x9c, 0xff),
+        Color32::from_rgb(0x3d, 0x63, 0xdd),
+    ),
+    (
+        "green",
+        "Verde",
+        Color32::from_rgb(0x4a, 0xde, 0x80),
+        Color32::from_rgb(0x15, 0x80, 0x3d),
+    ),
+    (
+        "amber",
+        "Âmbar",
+        Color32::from_rgb(0xfb, 0xbf, 0x24),
+        Color32::from_rgb(0xb4, 0x53, 0x09),
+    ),
+    (
+        "purple",
+        "Roxo",
+        Color32::from_rgb(0xa7, 0x8b, 0xfa),
+        Color32::from_rgb(0x7c, 0x3a, 0xed),
+    ),
+    (
+        "pink",
+        "Rosa",
+        Color32::from_rgb(0xf4, 0x72, 0xb6),
+        Color32::from_rgb(0xdb, 0x27, 0x77),
+    ),
+];
+
+static ACCENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Escolhe a cor de destaque pela chave; chave desconhecida volta ao azul.
+/// Depois, chame `apply_palette` para seleção e links acompanharem.
+pub fn set_accent(key: &str) {
+    let index = ACCENTS.iter().position(|a| a.0 == key).unwrap_or(0);
+    ACCENT.store(index, Ordering::Relaxed);
 }
+
+pub fn accent_key() -> &'static str {
+    ACCENTS[ACCENT.load(Ordering::Relaxed)].0
+}
+
+pub fn accent() -> Color32 {
+    let (_, _, dark, light) = ACCENTS[ACCENT.load(Ordering::Relaxed)];
+    if is_light() { light } else { dark }
+}
+
 pub fn accent_soft() -> Color32 {
-    palette().accent_soft
+    let a = accent();
+    Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if is_light() { 0x1a } else { 0x2e })
 }
 pub fn danger() -> Color32 {
     palette().danger
