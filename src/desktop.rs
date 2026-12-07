@@ -25,6 +25,8 @@ const ICONS: [(u32, &[u8]); 4] = [
 ];
 const DESKTOP: &str = include_str!("../packaging/linux/devstation.desktop");
 
+const MARK: &str = "X-DevStation-Auto=true";
+
 static ICON: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Caminho absoluto do ícone, para notificações (não depende do cache de temas).
@@ -49,12 +51,15 @@ fn install_files() -> std::io::Result<PathBuf> {
             main = Some(path);
         }
     }
-    // Atalho só se ainda não existe: um instalado pelo usuário (ou pelo
-    // install.sh) tem precedência. Exec aponta para este binário.
+    // Atalho gerado aqui leva a marca MARK e acompanha o binário atual; um
+    // instalado pelo install.sh (sem a marca) nunca é tocado.
     let desktop = data.join("applications/devstation.desktop");
-    if !desktop.exists() {
+    let ours = std::fs::read_to_string(&desktop).map_or(true, |text| text.contains(MARK));
+    if ours {
         let exe = std::env::current_exe()?;
-        let text = DESKTOP.replace("Exec=devstation", &format!("Exec=\"{}\"", exe.display()));
+        let text = DESKTOP.replace("Exec=devstation", &format!("Exec=\"{}\"", exe.display()))
+            + MARK
+            + "\n";
         write_if_changed(&desktop, text.as_bytes())?;
     }
     main.ok_or_else(|| std::io::Error::other("sem ícone"))

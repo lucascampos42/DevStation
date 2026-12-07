@@ -407,7 +407,7 @@ impl Repos {
     }
 }
 
-fn expand(path: &str) -> PathBuf {
+pub(crate) fn expand(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Some(base) = directories::BaseDirs::new()
     {

@@ -26,6 +26,7 @@ um módulo, com a mesma interface nativa, leve e sem Electron.
 | **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo; abrir no editor ou terminal; **Tarefas** (just, npm/pnpm/yarn/bun, make, cargo) rodam num terminal; status do CI da branch; **Limpeza** de `target/`, `node_modules/` e venvs |
 | **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs (com status de CI), execuções recentes do GitHub Actions, issues abertas e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
 | **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), avisos do Monitor e do GitHub (PRs, issues e falhas de CI) |
+| **Máquinas virtuais** | QEMU/KVM via libvirt (`virsh`, as mesmas VMs do virt-manager): lista com estado, detalhes (vCPUs, memória, IP, discos), ligar, desligar, reiniciar, desligar à força, abrir a tela e backup a frio (XML + discos) |
 | **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
 
 O monitor amostra o sistema uma vez por segundo numa thread própria. Docker,
@@ -37,7 +38,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 ### Atalhos
 
-- `Ctrl+1` … `Ctrl+6`: abre Monitor, Repositórios, GitHub, Docker, Histórico de IA ou Sistema
+- `Ctrl+1` … `Ctrl+7`: abre Monitor, Repositórios, GitHub, Docker, Máquinas virtuais, Histórico de IA ou Sistema
 - `Ctrl+K`: busca global de módulo, repositório, container ou conversa
 - `Ctrl+,`: abre Configurações (editor padrão, notificações)
 - `Ctrl+R`: relê os dados do módulo aberto
@@ -49,7 +50,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 - Rust 1.91+
 - No Arch/CachyOS: `sudo pacman -S base-devel libxkbcommon wayland`
 - Opcionais, detectados em tempo de execução: `docker`, `git`, `flatpak`,
-  `checkupdates` (pacman-contrib), `pkexec`, `gh` (logado)
+  `checkupdates` (pacman-contrib), `pkexec`, `gh` (logado), `libvirt`/`virsh`, `virt-viewer`
 
 ### Rodar
 
@@ -68,6 +69,17 @@ do chathist em `~/.local/share/chathist/settings.json`.
 ```sh
 cargo install --path .
 packaging/linux/install.sh
+```
+
+### Atualizações e releases
+
+O app consulta a última release do GitHub ao abrir e a cada 6 h (desligável em
+**Configurações**) e avisa uma vez por versão nova, com um selo no cabeçalho.
+Para lançar uma versão, suba `version` no `Cargo.toml` e publique a tag:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+gh release create v0.1.0 --generate-notes
 ```
 
 ### Logo

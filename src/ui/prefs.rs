@@ -38,6 +38,30 @@ impl App {
                             ui.add_space(10.0);
                             self.repos.github.notifications_ui(ui);
                         });
+                        #[cfg(target_os = "linux")]
+                        section(ui, "Máquinas virtuais", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Pasta dos backups").color(theme::dim()));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.vms.backup_dir)
+                                        .font(theme::mono(12.0))
+                                        .desired_width(320.0),
+                                );
+                            });
+                        });
+                        section(ui, "Janela", |ui| {
+                            ui.checkbox(
+                                &mut self.system_titlebar,
+                                "Usar a barra de título do sistema",
+                            );
+                            if self.system_titlebar != self.saved_decorations() {
+                                ui.label(
+                                    RichText::new("Vale ao reabrir o app.")
+                                        .font(theme::ui(12.0))
+                                        .color(theme::faint()),
+                                );
+                            }
+                        });
                         section(ui, "Atualizações", |ui| {
                             use std::sync::atomic::Ordering;
                             let mut on = self.check_updates.load(Ordering::Relaxed);

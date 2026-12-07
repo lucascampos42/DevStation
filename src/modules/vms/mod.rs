@@ -1,0 +1,406 @@
+//! Máquinas virtuais do libvirt (QEMU/KVM) via `virsh`, na conexão do sistema:
+//! a mesma que o virt-manager usa, então os dois enxergam as mesmas VMs.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use eframe::egui;
+
+use crate::proc;
+use crate::ui::modals::ConfirmRequest;
+
+mod ui;
+
+const URI: &str = "qemu:///system";
+const EVERY: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Vm {
+    pub(crate) name: String,
+    /// Como o virsh escreve: "running", "shut off", "paused"…
+    pub(crate) state: String,
+}
+
+impl Vm {
+    pub(crate) fn running(&self) -> bool {
+        self.state == "running"
+    }
+
+    pub(crate) fn off(&self) -> bool {
+        self.state == "shut off"
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Detail {
+    pub(crate) name: String,
+    pub(crate) info: Vec<(String, String)>,
+    /// (alvo, caminho do arquivo) dos discos.
+    pub(crate) disks: Vec<(String, String)>,
+    pub(crate) addresses: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Lists {
+    pub(crate) vms: Vec<Vm>,
+    pub(crate) error: Option<String>,
+    pub(crate) loaded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Action {
+    Start,
+    Shutdown,
+    Reboot,
+    Destroy,
+}
+
+impl Action {
+    fn verb(self) -> &'static str {
+        match self {
+            Action::Start => "start",
+            Action::Shutdown => "shutdown",
+            Action::Reboot => "reboot",
+            Action::Destroy => "destroy",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Action::Start => "Ligando",
+            Action::Shutdown => "Desligando",
+            Action::Reboot => "Reiniciando",
+            Action::Destroy => "Desligamento forçado",
+        }
+    }
+}
+
+enum Pending {
+    Action(String, Action),
+    Backup(String),
+}
+
+pub(crate) struct Vms {
+    lists: Arc<Mutex<Lists>>,
+    detail: Arc<Mutex<Option<Detail>>>,
+    message: Arc<Mutex<Option<String>>>,
+    pub(crate) selected: Option<String>,
+    /// Pasta dos backups, vinda de Configurações.
+    pub(crate) backup_dir: String,
+    confirm: Option<ConfirmRequest>,
+    pending: Option<Pending>,
+    ctx: egui::Context,
+}
+
+impl Vms {
+    pub(crate) fn new(ctx: egui::Context) -> Self {
+        let lists = Arc::new(Mutex::new(Lists::default()));
+        spawn_poller(lists.clone(), ctx.clone());
+        Self {
+            lists,
+            detail: Arc::default(),
+            message: Arc::default(),
+            selected: None,
+            backup_dir: "~/VMs/backup".to_string(),
+            confirm: None,
+            pending: None,
+            ctx,
+        }
+    }
+
+    pub(crate) fn refresh(&self) {
+        let lists = self.lists.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            publish(&lists, read_list());
+            ctx.request_repaint();
+        });
+        if let Some(name) = self.selected.clone() {
+            self.load_detail(name);
+        }
+    }
+
+    fn lists(&self) -> Lists {
+        self.lists.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn select(&mut self, name: &str) {
+        if self.selected.as_deref() == Some(name) {
+            return;
+        }
+        self.selected = Some(name.to_string());
+        self.say(None);
+        self.load_detail(name.to_string());
+    }
+
+    fn load_detail(&self, name: String) {
+        let slot = self.detail.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let detail = read_detail(&name);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(detail);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn say(&self, text: Option<String>) {
+        if let Ok(mut guard) = self.message.lock() {
+            *guard = text;
+        }
+    }
+
+    /// Ações que derrubam a VM sem avisar o sistema dela pedem confirmação.
+    fn ask(&mut self, name: &str, action: Action) {
+        if action != Action::Destroy {
+            self.run(name.to_string(), action);
+            return;
+        }
+        self.confirm = Some(ConfirmRequest {
+            heading: format!("Desligar {name} à força?"),
+            body: "Equivale a tirar da tomada: o sistema da VM não fecha os programas \
+                   e dados não salvos se perdem. Use só se \"Desligar\" não funcionar."
+                .to_string(),
+            action: "Desligar à força".to_string(),
+            danger: true,
+        });
+        self.pending = Some(Pending::Action(name.to_string(), action));
+    }
+
+    fn run(&self, name: String, action: Action) {
+        let message = self.message.clone();
+        let lists = self.lists.clone();
+        let ctx = self.ctx.clone();
+        self.say(Some(format!("{} {name}…", action.label())));
+        std::thread::spawn(move || {
+            let text = match virsh(&[action.verb(), &name]) {
+                Ok(_) => format!("{}: ok", action.label()),
+                Err(err) => format!("{} falhou: {err:#}", action.label()),
+            };
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            publish(&lists, read_list());
+            ctx.request_repaint();
+        });
+    }
+
+    fn ask_backup(&mut self, name: &str) {
+        let dir = crate::modules::repos::expand(&self.backup_dir);
+        self.confirm = Some(ConfirmRequest {
+            heading: format!("Fazer backup de {name}?"),
+            body: format!(
+                "Copia a configuração (XML) e os discos da VM para\n{}\n\n\
+                 Pode levar vários minutos, conforme o tamanho dos discos.",
+                dir.display()
+            ),
+            action: "Fazer backup".to_string(),
+            danger: false,
+        });
+        self.pending = Some(Pending::Backup(name.to_string()));
+    }
+
+    fn backup(&self, name: String) {
+        let message = self.message.clone();
+        let ctx = self.ctx.clone();
+        let root = crate::modules::repos::expand(&self.backup_dir);
+        self.say(Some(format!("Backup de {name}: copiando…")));
+        std::thread::spawn(move || {
+            let text = match backup(&name, &root) {
+                Ok(dir) => format!("Backup de {name} salvo em {}", dir.display()),
+                Err(err) => format!("Backup de {name} falhou: {err:#}"),
+            };
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_console(&self, name: &str) {
+        let viewer = std::process::Command::new("virt-viewer")
+            .args(["--connect", URI, "--wait", name])
+            .spawn();
+        let result = match viewer {
+            Ok(_) => Ok("Abrindo a tela no virt-viewer".to_string()),
+            Err(_) => std::process::Command::new("virt-manager")
+                .args(["--connect", URI, "--show-domain-console", name])
+                .spawn()
+                .map(|_| "Abrindo a tela no virt-manager".to_string())
+                .map_err(|_| "Instale virt-viewer ou virt-manager para ver a tela".to_string()),
+        };
+        self.say(Some(result.unwrap_or_else(|e| e)));
+    }
+}
+
+fn virsh(args: &[&str]) -> anyhow::Result<String> {
+    let mut all = vec!["-c", URI];
+    all.extend_from_slice(args);
+    proc::run("virsh", &all)
+}
+
+fn publish(lists: &Arc<Mutex<Lists>>, value: Lists) {
+    if let Ok(mut guard) = lists.lock() {
+        *guard = value;
+    }
+}
+
+fn spawn_poller(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        loop {
+            let fresh = read_list();
+            let changed = lists
+                .lock()
+                .map(|g| g.vms != fresh.vms || g.error != fresh.error);
+            publish(&lists, fresh);
+            if changed.unwrap_or(true) {
+                ctx.request_repaint();
+            }
+            std::thread::sleep(EVERY);
+        }
+    });
+}
+
+fn read_list() -> Lists {
+    if !proc::on_path("virsh") {
+        return Lists {
+            error: Some("virsh não encontrado".to_string()),
+            loaded: true,
+            ..Lists::default()
+        };
+    }
+    let names = match virsh(&["list", "--all", "--name"]) {
+        Ok(raw) => raw,
+        Err(err) => {
+            return Lists {
+                error: Some(format!("{err:#}")),
+                loaded: true,
+                ..Lists::default()
+            };
+        }
+    };
+    let vms = names
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|name| Vm {
+            name: name.to_string(),
+            state: virsh(&["domstate", name])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "desconhecido".to_string()),
+        })
+        .collect();
+    Lists {
+        vms,
+        error: None,
+        loaded: true,
+    }
+}
+
+fn read_detail(name: &str) -> Detail {
+    let info = virsh(&["dominfo", name])
+        .map(|raw| parse_pairs(&raw))
+        .unwrap_or_default();
+    let disks = virsh(&["domblklist", name, "--details"])
+        .map(|raw| parse_disks(&raw))
+        .unwrap_or_default();
+    let addresses = virsh(&["domifaddr", name])
+        .map(|raw| parse_addresses(&raw))
+        .unwrap_or_default();
+    Detail {
+        name: name.to_string(),
+        info,
+        disks,
+        addresses,
+    }
+}
+
+/// "Chave:   valor" por linha (saída do dominfo).
+fn parse_pairs(raw: &str) -> Vec<(String, String)> {
+    raw.lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+/// Linhas "file disk vda /caminho" do domblklist --details; ignora cdrom e vazios.
+fn parse_disks(raw: &str) -> Vec<(String, String)> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (kind, device, target) = (parts.next()?, parts.next()?, parts.next()?);
+            let source = parts.collect::<Vec<_>>().join(" ");
+            (kind == "file" && device == "disk" && source.starts_with('/'))
+                .then(|| (target.to_string(), source))
+        })
+        .collect()
+}
+
+/// Endereços da tabela do domifaddr ("vnet0 52:54:… ipv4 192.168.122.10/24").
+fn parse_addresses(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            (parts.len() >= 4 && parts[2].starts_with("ipv")).then(|| parts[3].to_string())
+        })
+        .collect()
+}
+
+/// Backup a frio: XML + cópia de cada disco. Exige a VM desligada.
+fn backup(name: &str, root: &Path) -> anyhow::Result<PathBuf> {
+    let state = virsh(&["domstate", name])?;
+    if state.trim() != "shut off" {
+        anyhow::bail!("desligue a VM antes do backup");
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
+    let dir = root.join(format!("{name}-{stamp}"));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("{name}.xml")), virsh(&["dumpxml", name])?)?;
+    let disks = parse_disks(&virsh(&["domblklist", name, "--details"])?);
+    for (target, source) in disks {
+        let file = Path::new(&source)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("{target}.img"));
+        let out = dir.join(file);
+        let out_str = out.display().to_string();
+        // Discos em /var/lib/libvirt são do root: o libvirtd copia por nós.
+        // Fora de um pool, cai para a cópia direta.
+        if virsh(&["vol-download", &source, &out_str]).is_err() {
+            std::fs::copy(&source, &out)
+                .map_err(|err| anyhow::anyhow!("copiar {source}: {err}"))?;
+        }
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_virsh_outputs() {
+        let disks = " Type   Device   Target   Source\n\
+            ------------------------------------------------\n \
+            file   disk     vda      /var/lib/libvirt/images/deb 12.qcow2\n \
+            file   cdrom    sda      -\n";
+        assert_eq!(
+            parse_disks(disks),
+            vec![(
+                "vda".to_string(),
+                "/var/lib/libvirt/images/deb 12.qcow2".to_string()
+            )]
+        );
+
+        let addr = " Name       MAC address          Protocol     Address\n\
+            ----------------------------------------------------------\n \
+            vnet0      52:54:00:aa:bb:cc    ipv4         192.168.122.10/24\n";
+        assert_eq!(parse_addresses(addr), vec!["192.168.122.10/24"]);
+
+        let info = parse_pairs("Id:             1\nName:           deb\nCPU(s):         4\n");
+        assert_eq!(info[2], ("CPU(s)".to_string(), "4".to_string()));
+    }
+}

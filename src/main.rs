@@ -24,7 +24,9 @@ fn main() -> eframe::Result {
         .with_inner_size(size)
         .with_min_inner_size([900.0, 600.0])
         .with_title("DevStation")
-        .with_app_id("devstation");
+        .with_app_id("devstation")
+        // Sem moldura do sistema: o cabeçalho do app vira a barra da janela.
+        .with_decorations(settings.system_titlebar);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
         "../assets/icons/hicolor/256x256/apps/devstation.png"
     )) {

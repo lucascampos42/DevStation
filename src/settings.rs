@@ -32,6 +32,10 @@ pub struct Settings {
     pub check_updates: bool,
     /// Última versão já avisada, para não repetir a notificação.
     pub update_notified: String,
+    /// Pasta onde o módulo VMs grava os backups.
+    pub vm_backup_dir: String,
+    /// Usa a barra de título do sistema em vez da barra própria do app.
+    pub system_titlebar: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,6 +81,8 @@ impl Default for Settings {
             monitor_alerts: true,
             check_updates: true,
             update_notified: String::new(),
+            vm_backup_dir: "~/VMs/backup".to_string(),
+            system_titlebar: false,
         }
     }
 }
@@ -132,6 +138,8 @@ mod tests {
             monitor_alerts: false,
             check_updates: false,
             update_notified: "0.2.0".to_string(),
+            vm_backup_dir: "/tmp/vms".to_string(),
+            system_titlebar: true,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

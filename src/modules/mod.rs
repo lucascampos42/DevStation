@@ -6,3 +6,4 @@ pub(crate) mod monitor;
 pub(crate) mod repos;
 pub(crate) mod system;
 pub(crate) mod tools;
+pub(crate) mod vms;

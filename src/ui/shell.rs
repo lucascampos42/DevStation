@@ -38,7 +38,8 @@ impl App {
                     ui.add_space(12.0);
                     for (index, module) in Module::ALL.iter().copied().enumerate() {
                         // Separa operação (monitor, repos, docker) de histórico e manutenção.
-                        if index == 4 {
+                        // Antes do Histórico: a posição muda com os módulos do Linux.
+                        if module == Module::History {
                             let (rect, _) = ui
                                 .allocate_exact_size(egui::vec2(inner * 0.55, 1.0), Sense::hover());
                             ui.painter().hline(
@@ -96,6 +97,11 @@ impl App {
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
                 let panel_rect = ui.max_rect();
+                let custom = !self.saved_decorations();
+                if custom {
+                    // Fundo arrastável; os widgets desenhados depois ficam por cima.
+                    crate::ui::window::drag_area(ui, panel_rect);
+                }
                 let mut left_end = panel_rect.left() + 20.0;
                 ui.horizontal_centered(|ui| {
                     ui.add_space(20.0);
@@ -113,7 +119,13 @@ impl App {
                     left_end = ui.next_widget_position().x;
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(20.0);
+                        if custom {
+                            ui.add_space(8.0);
+                            crate::ui::window::controls(ui);
+                            ui.add_space(10.0);
+                        } else {
+                            ui.add_space(20.0);
+                        }
                         let release = self.update.lock().ok().and_then(|guard| guard.clone());
                         if let Some(release) = release {
                             let text = RichText::new(format!("Nova versão {}", release.version))
@@ -155,7 +167,7 @@ impl App {
                     230.0
                 } else {
                     140.0
-                };
+                } + if custom { 110.0 } else { 0.0 };
                 let max_w = (panel_rect.right() - right_reserve - left_end - 24.0).max(160.0);
                 let trigger_w = (panel_rect.width() * 0.34).clamp(220.0, 380.0).min(max_w);
                 let min_cx = left_end + 16.0 + trigger_w * 0.5;
@@ -222,7 +234,7 @@ impl App {
                         ui.add_space(14.0);
                         ui.label(
                             RichText::new(
-                                "Ctrl+1…6 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
+                                "Ctrl+1…7 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
                             )
                             .font(theme::mono(11.5))
                             .color(theme::faint()),
@@ -260,6 +272,7 @@ impl App {
                     Module::Settings => self.settings_ui(ui),
                     Module::Monitor => self.monitor.ui(ui),
                     Module::Docker => self.docker.ui(ui),
+                    Module::Vms => self.vms.ui(ui),
                     Module::System => {
                         system_page(ui, &mut self.system, &mut self.tools, &mut self.system_tab);
                     }
@@ -300,6 +313,24 @@ fn system_page(
 }
 
 /// Marca do app no topo do rail: um quadrado na cor de destaque com a inicial.
+/// Logo do app como textura, carregada uma vez. Usa o decodificador de PNG
+/// que o eframe já traz para o ícone da janela.
+fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    static LOGO: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../assets/icons/hicolor/128x128/apps/devstation.png"
+        ))
+        .unwrap_or_default();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        );
+        ctx.load_texture("devstation-logo", image, egui::TextureOptions::LINEAR)
+    })
+    .clone()
+}
+
 fn brand(ui: &mut Ui, expanded: bool, alpha: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
     let icon = if expanded {
@@ -307,19 +338,12 @@ fn brand(ui: &mut Ui, expanded: bool, alpha: f32, width: f32) {
     } else {
         egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0))
     };
-    ui.painter().rect_filled(icon, 9.0, theme::accent_soft());
-    ui.painter().rect_stroke(
+    let texture = logo_texture(ui.ctx());
+    ui.painter().image(
+        texture.id(),
         icon,
-        9.0,
-        Stroke::new(1.0, theme::accent().gamma_multiply(0.25)),
-        StrokeKind::Inside,
-    );
-    ui.painter().text(
-        icon.center(),
-        egui::Align2::CENTER_CENTER,
-        "D",
-        theme::display(17.0),
-        theme::accent(),
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
     );
     if expanded {
         ui.painter().text(
@@ -338,7 +362,7 @@ fn palette_trigger(ui: &mut Ui, width: f32) -> Response {
         .fill(theme::raised())
         .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(10)
-        .inner_margin(Margin::symmetric(12, 6))
+        .inner_margin(Margin::symmetric(12, 2))
         .show(ui, |ui| {
             ui.set_width((width - 24.0).max(120.0));
             ui.horizontal(|ui| {
@@ -587,6 +611,23 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
             for p in [a, b, d] {
                 painter.circle(p, 2.2, theme::bg(), stroke);
             }
+        }
+        Module::Vms => {
+            // Monitor com pé: uma máquina dentro da máquina.
+            let screen =
+                egui::Rect::from_center_size(c - egui::vec2(0.0, 2.0), egui::vec2(16.0, 11.0));
+            painter.rect_stroke(screen, 2.0, stroke, StrokeKind::Middle);
+            painter.line_segment(
+                [egui::pos2(c.x, c.y + 3.5), egui::pos2(c.x, c.y + 6.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 4.0, c.y + 6.5),
+                    egui::pos2(c.x + 4.0, c.y + 6.5),
+                ],
+                stroke,
+            );
         }
         Module::Settings => {
             // Engrenagem: círculo com oito dentes.

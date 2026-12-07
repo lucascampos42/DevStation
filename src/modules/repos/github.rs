@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Frame, Label, Margin, Response, RichText, Sense, Ui, Vec2};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::proc;
 use crate::settings::WatchConfig;
 use crate::theme;
 use crate::ui::widgets::{pill, section_title, tabs};
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GhRepo {
     name_with_owner: String,
@@ -26,18 +26,18 @@ pub(crate) struct GhRepo {
     updated_at: String,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Author {
     #[serde(default)]
     login: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct Tag {
     name: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Pr {
     number: u64,
@@ -58,7 +58,7 @@ struct Pr {
 }
 
 /// Um item do `statusCheckRollup`: CheckRun usa status/conclusion; StatusContext usa state.
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Check {
     #[serde(default)]
     status: Option<String>,
@@ -119,7 +119,7 @@ fn rollup(checks: &[Check]) -> Option<Ci> {
 }
 
 /// Uma execução do GitHub Actions (`gh run list`).
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Run {
     database_id: u64,
@@ -174,7 +174,7 @@ pub(crate) fn last_run(repo: &str, branch: &str) -> Option<Run> {
     .next()
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Issue {
     number: u64,
@@ -208,6 +208,65 @@ struct State {
     wanted_owner: String,
     /// Organizações a que o usuário pertence, segundo `gh api user/orgs`.
     detected: Vec<String>,
+    /// Último resultado bom de cada consulta, também gravado em disco.
+    cache: Cache,
+}
+
+/// Mostrado na hora ao abrir um dono ou projeto; a consulta nova roda por trás.
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Cache {
+    repos: HashMap<String, Vec<GhRepo>>,
+    details: HashMap<String, CachedDetail>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct CachedDetail {
+    prs: Vec<Pr>,
+    issues: Vec<Issue>,
+    runs: Vec<Run>,
+}
+
+fn cache_path() -> Option<std::path::PathBuf> {
+    Some(
+        directories::BaseDirs::new()?
+            .cache_dir()
+            .join("devstation")
+            .join("github.json"),
+    )
+}
+
+impl Cache {
+    fn load() -> Self {
+        cache_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Grava ao lado e troca, para um crash não deixar JSON pela metade.
+    fn save(&self) {
+        let Some(path) = cache_path() else {
+            return;
+        };
+        let Ok(raw) = serde_json::to_vec(self) else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, raw).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+/// Resultado novo quando deu certo; se falhou e há cache, mantém o cache.
+fn or_cached<T: Clone>(fresh: Result<T, String>, cached: Option<&T>) -> Result<T, String> {
+    match (fresh, cached) {
+        (Err(_), Some(old)) => Ok(old.clone()),
+        (result, _) => result,
+    }
 }
 
 pub(crate) struct GitHub {
@@ -231,8 +290,12 @@ pub(crate) struct GitHub {
 
 impl GitHub {
     pub(crate) fn new(ctx: egui::Context) -> Self {
+        let state = State {
+            cache: Cache::load(),
+            ..State::default()
+        };
         Self {
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(state)),
             selected: None,
             filter: String::new(),
             started: false,
@@ -307,7 +370,7 @@ impl GitHub {
         if let Ok(mut guard) = state.lock() {
             guard.loading_repos = true;
             guard.wanted_owner = owner.clone();
-            guard.repos = None;
+            guard.repos = guard.cache.repos.get(&owner).cloned().map(Ok);
         }
         std::thread::spawn(move || {
             let mut args = vec!["repo", "list"];
@@ -320,14 +383,23 @@ impl GitHub {
                 "--json",
                 "nameWithOwner,description,isPrivate,updatedAt",
             ]);
-            let result = gh_json::<Vec<GhRepo>>(&args);
-            if let Ok(mut guard) = state.lock()
-                && guard.wanted_owner == owner
-            {
-                guard.repos = Some(result);
-                guard.loading_repos = false;
+            let fresh = gh_json::<Vec<GhRepo>>(&args);
+            let mut save = None;
+            if let Ok(mut guard) = state.lock() {
+                if let Ok(list) = &fresh {
+                    guard.cache.repos.insert(owner.clone(), list.clone());
+                    save = Some(guard.cache.clone());
+                }
+                if guard.wanted_owner == owner {
+                    let result = or_cached(fresh, guard.cache.repos.get(&owner));
+                    guard.repos = Some(result);
+                    guard.loading_repos = false;
+                }
             }
             ctx.request_repaint();
+            if let Some(cache) = save {
+                cache.save();
+            }
         });
     }
 
@@ -337,41 +409,79 @@ impl GitHub {
         if let Ok(mut guard) = state.lock() {
             guard.loading_detail = true;
             guard.wanted = repo.clone();
+            if let Some(cached) = guard.cache.details.get(&repo).cloned() {
+                guard.detail = Some(Detail {
+                    repo: repo.clone(),
+                    prs: Ok(cached.prs),
+                    issues: Ok(cached.issues),
+                    runs: Ok(cached.runs),
+                });
+            }
         }
         std::thread::spawn(move || {
-            let prs = gh_json::<Vec<Pr>>(&[
-                "pr",
-                "list",
-                "-R",
-                &repo,
-                "--limit",
-                "100",
-                "--json",
-                "number,title,author,isDraft,headRefName,reviewDecision,updatedAt,url,statusCheckRollup",
-            ]);
-            let runs = gh_json::<Vec<Run>>(&[
-                "run", "list", "-R", &repo, "--limit", "10", "--json", RUN_FIELDS,
-            ]);
-            let issues = gh_json::<Vec<Issue>>(&[
-                "issue",
-                "list",
-                "-R",
-                &repo,
-                "--limit",
-                "100",
-                "--json",
-                "number,title,author,labels,updatedAt,url",
-            ]);
-            if let Ok(mut guard) = state.lock()
-                && guard.wanted == repo
-            {
-                guard.detail = Some(Detail {
-                    repo,
-                    prs,
-                    issues,
-                    runs,
+            // As três consultas são independentes: em paralelo, o tempo é o da mais lenta.
+            let (prs, runs, issues) = std::thread::scope(|scope| {
+                let runs = scope.spawn(|| {
+                    gh_json::<Vec<Run>>(&[
+                        "run", "list", "-R", &repo, "--limit", "10", "--json", RUN_FIELDS,
+                    ])
                 });
-                guard.loading_detail = false;
+                let issues = scope.spawn(|| {
+                    gh_json::<Vec<Issue>>(&[
+                        "issue",
+                        "list",
+                        "-R",
+                        &repo,
+                        "--limit",
+                        "100",
+                        "--json",
+                        "number,title,author,labels,updatedAt,url",
+                    ])
+                });
+                let prs = gh_json::<Vec<Pr>>(&[
+                    "pr",
+                    "list",
+                    "-R",
+                    &repo,
+                    "--limit",
+                    "50",
+                    "--json",
+                    "number,title,author,isDraft,headRefName,reviewDecision,updatedAt,url,statusCheckRollup",
+                ]);
+                let lost = "consulta interrompida".to_string();
+                (
+                    prs,
+                    runs.join().unwrap_or_else(|_| Err(lost.clone())),
+                    issues.join().unwrap_or(Err(lost)),
+                )
+            });
+            let mut save = None;
+            if let Ok(mut guard) = state.lock() {
+                let old = guard.cache.details.get(&repo).cloned();
+                let prs = or_cached(prs, old.as_ref().map(|c| &c.prs));
+                let issues = or_cached(issues, old.as_ref().map(|c| &c.issues));
+                let runs = or_cached(runs, old.as_ref().map(|c| &c.runs));
+                if let (Ok(p), Ok(i), Ok(r)) = (&prs, &issues, &runs) {
+                    let fresh = CachedDetail {
+                        prs: p.clone(),
+                        issues: i.clone(),
+                        runs: r.clone(),
+                    };
+                    guard.cache.details.insert(repo.clone(), fresh);
+                    save = Some(guard.cache.clone());
+                }
+                if guard.wanted == repo {
+                    guard.detail = Some(Detail {
+                        repo,
+                        prs,
+                        issues,
+                        runs,
+                    });
+                    guard.loading_detail = false;
+                }
+            }
+            if let Some(cache) = save {
+                cache.save();
             }
             ctx.request_repaint();
         });
@@ -1156,6 +1266,23 @@ mod tests {
         assert!(fresh(None, &[1, 2]).is_empty());
         let old: HashSet<u64> = [1].into();
         assert_eq!(fresh(Some(&old), &[1, 2]), vec![2]);
+    }
+
+    #[test]
+    fn cache_round_trips_and_covers_failures() {
+        let json = r#"[{"number":3,"title":"feat","url":"u","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}]"#;
+        let prs: Vec<Pr> = serde_json::from_str(json).unwrap();
+        let cache = CachedDetail {
+            prs,
+            ..CachedDetail::default()
+        };
+        let back: CachedDetail =
+            serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
+        assert_eq!(rollup(&back.prs[0].status_check_rollup), Some(Ci::Ok));
+
+        assert_eq!(or_cached(Err("x".into()), Some(&1)), Ok(1));
+        assert_eq!(or_cached(Ok(2), Some(&1)), Ok(2));
+        assert_eq!(or_cached::<i32>(Err("x".into()), None), Err("x".into()));
     }
 
     #[test]

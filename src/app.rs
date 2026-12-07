@@ -21,19 +21,22 @@ pub(crate) enum Module {
     System,
     Repos,
     GitHub,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Vms,
     History,
     /// Fica no rodapé do menu, fora de `ALL`.
     Settings,
 }
 
 impl Module {
-    /// O módulo Sistema (pacman, flatpak, journal, systemd) só existe no Linux.
+    /// Sistema (pacman, flatpak, journal, systemd) e VMs (libvirt) só existem no Linux.
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
         Module::Repos,
         Module::GitHub,
         Module::Docker,
+        Module::Vms,
         Module::History,
         Module::System,
     ];
@@ -50,6 +53,7 @@ impl Module {
         match self {
             Module::Monitor => "Monitor do sistema",
             Module::Docker => "Docker",
+            Module::Vms => "Máquinas virtuais",
             Module::System => "Sistema",
             Module::Repos => "Repositórios",
             Module::GitHub => "GitHub",
@@ -62,6 +66,7 @@ impl Module {
         match self {
             Module::Monitor => "CPU, memória, GPU, discos e rede",
             Module::Docker => "Containers, imagens, volumes e logs",
+            Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
             Module::System => "Atualizações, pacotes e ferramentas",
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
@@ -74,6 +79,7 @@ impl Module {
         match self {
             Module::Monitor => "monitor",
             Module::Docker => "docker",
+            Module::Vms => "vms",
             Module::System => "system",
             Module::Repos => "repos",
             Module::GitHub => "github",
@@ -100,6 +106,7 @@ pub(crate) struct App {
     pub(crate) theme: egui::ThemePreference,
     pub(crate) monitor: Monitor,
     pub(crate) docker: Docker,
+    pub(crate) vms: crate::modules::vms::Vms,
     pub(crate) repos: Repos,
     pub(crate) tools: Tools,
     pub(crate) system: System,
@@ -107,6 +114,10 @@ pub(crate) struct App {
     pub(crate) rail_expanded: bool,
     pub(crate) system_tab: usize,
     pub(crate) alerts: crate::alerts::Alerts,
+    /// Barra de título do sistema (vale ao reabrir o app).
+    pub(crate) system_titlebar: bool,
+    /// Como a janela nasceu; não muda até reabrir.
+    opened_decorated: bool,
     pub(crate) check_updates: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) update: std::sync::Arc<std::sync::Mutex<Option<crate::update::Release>>>,
     update_notified: String,
@@ -124,6 +135,8 @@ impl App {
         let theme = theme_preference(&settings.theme);
         let monitor = Monitor::new(ctx.clone());
         let docker = Docker::new(ctx.clone());
+        let mut vms = crate::modules::vms::Vms::new(ctx.clone());
+        vms.backup_dir = settings.vm_backup_dir.clone();
         let mut repos = Repos::new(ctx.clone(), settings.repos_root.clone());
         repos.github.orgs = settings.github_orgs.clone();
         repos.favorites = settings.repo_favorites.clone();
@@ -142,6 +155,7 @@ impl App {
             theme,
             monitor,
             docker,
+            vms,
             repos,
             tools,
             system,
@@ -149,6 +163,8 @@ impl App {
             rail_expanded,
             system_tab: 0,
             alerts: crate::alerts::Alerts::new(settings.monitor_alerts),
+            system_titlebar: settings.system_titlebar,
+            opened_decorated: settings.system_titlebar,
             check_updates,
             update,
             update_notified: settings.update_notified.clone(),
@@ -192,6 +208,8 @@ impl App {
                 .check_updates
                 .load(std::sync::atomic::Ordering::Relaxed),
             update_notified: self.update_notified.clone(),
+            vm_backup_dir: self.vms.backup_dir.clone(),
+            system_titlebar: self.system_titlebar,
         }
     }
 
@@ -219,13 +237,14 @@ impl App {
         if !command {
             return;
         }
-        const DIGITS: [egui::Key; 6] = [
+        const DIGITS: [egui::Key; 7] = [
             egui::Key::Num1,
             egui::Key::Num2,
             egui::Key::Num3,
             egui::Key::Num4,
             egui::Key::Num5,
             egui::Key::Num6,
+            egui::Key::Num7,
         ];
         if let Some(module) = DIGITS
             .iter()
@@ -243,6 +262,7 @@ impl App {
             match self.module {
                 Module::Monitor | Module::Settings => {}
                 Module::Docker => self.docker.refresh(),
+                Module::Vms => self.vms.refresh(),
                 Module::System => {
                     self.system.refresh();
                     self.system.refresh_logs();
@@ -275,6 +295,9 @@ impl eframe::App for App {
         self.header_panel(ui);
         self.status_panel(ui);
         self.content_panel(ui);
+        if !self.saved_decorations() {
+            crate::ui::window::resize_edges(&self.ctx);
+        }
         self.palette();
         self.watch_alerts();
         self.watch_update();
@@ -357,6 +380,11 @@ impl App {
             );
             self.update_notified = release.version;
         }
+    }
+
+    /// Como a janela foi aberta: a troca de barra só vale ao reabrir.
+    pub(crate) fn saved_decorations(&self) -> bool {
+        self.opened_decorated
     }
 
     fn watch_alerts(&mut self) {

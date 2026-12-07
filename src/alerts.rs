@@ -77,6 +77,7 @@ fn issues(snap: &Snapshot) -> Vec<(Kind, &'static str, String)> {
     if let Some(disk) = snap
         .disks
         .iter()
+        .filter(|disk| !is_ephemeral_mount(disk))
         .find(|disk| pct(disk.used, disk.total) >= DISK_LIMIT)
     {
         out.push((
@@ -92,6 +93,13 @@ fn issues(snap: &Snapshot) -> Vec<(Kind, &'static str, String)> {
         ));
     }
     out
+}
+
+/// Ignora montagens somente leitura de AppImages (`/tmp/.mount_*`) e snaps.
+fn is_ephemeral_mount(disk: &crate::modules::monitor::DiskInfo) -> bool {
+    disk.mount.starts_with("/tmp/.mount_")
+        || disk.mount.starts_with("/snap/")
+        || disk.device.ends_with(".AppImage")
 }
 
 #[cfg(test)]
@@ -118,6 +126,14 @@ mod tests {
         snap.cpu = 10.0;
         snap.temps.clear();
         snap.disks[0].used = 10;
+        snap.disks.push(DiskInfo {
+            device: "LM-Studio.AppImage".to_string(),
+            mount: "/tmp/.mount_LM-StuNnnEKn".to_string(),
+            used: 100,
+            total: 100,
+            ..DiskInfo::default()
+        });
+        assert!(issues(&snap).is_empty());
         assert!(issues(&snap).is_empty());
     }
 }
