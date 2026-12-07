@@ -261,6 +261,51 @@ impl Cache {
     }
 }
 
+const FIRST_PAGE: usize = 20;
+const FULL_LIST: usize = 200;
+
+fn fetch_repos(owner: &str, limit: usize) -> Result<Vec<GhRepo>, String> {
+    let limit = limit.to_string();
+    let mut args = vec!["repo", "list"];
+    if !owner.is_empty() {
+        args.push(owner);
+    }
+    args.extend([
+        "--limit",
+        &limit,
+        "--json",
+        "nameWithOwner,description,isPrivate,updatedAt",
+    ]);
+    gh_json::<Vec<GhRepo>>(&args)
+}
+
+/// Guarda a lista completa no cache (e no disco) e, se esse dono estiver na
+/// tela, mostra. `finish` encerra o "atualizando…" do dono atual.
+fn store_repos(
+    state: &Arc<Mutex<State>>,
+    owner: &str,
+    fresh: Result<Vec<GhRepo>, String>,
+    finish: bool,
+) {
+    let mut save = None;
+    if let Ok(mut guard) = state.lock() {
+        if let Ok(list) = &fresh {
+            guard.cache.repos.insert(owner.to_string(), list.clone());
+            save = Some(guard.cache.clone());
+        }
+        if guard.wanted_owner == owner && (finish || fresh.is_ok()) {
+            let result = or_cached(fresh, guard.cache.repos.get(owner));
+            guard.repos = Some(result);
+            if finish {
+                guard.loading_repos = false;
+            }
+        }
+    }
+    if let Some(cache) = save {
+        cache.save();
+    }
+}
+
 /// Resultado novo quando deu certo; se falhou e há cache, mantém o cache.
 fn or_cached<T: Clone>(fresh: Result<T, String>, cached: Option<&T>) -> Result<T, String> {
     match (fresh, cached) {
@@ -335,8 +380,12 @@ impl GitHub {
         if !self.started {
             self.detect_orgs();
         }
+        let first = !self.started;
         self.started = true;
         self.load_repos();
+        if first {
+            self.prefetch_owners();
+        }
         if let Some(repo) = self.selected.clone() {
             self.load_detail(repo);
         }
@@ -367,38 +416,41 @@ impl GitHub {
         let state = self.state.clone();
         let ctx = self.ctx.clone();
         let owner = self.owner_name();
-        if let Ok(mut guard) = state.lock() {
+        let cached = if let Ok(mut guard) = state.lock() {
             guard.loading_repos = true;
             guard.wanted_owner = owner.clone();
             guard.repos = guard.cache.repos.get(&owner).cloned().map(Ok);
-        }
+            guard.repos.is_some()
+        } else {
+            false
+        };
         std::thread::spawn(move || {
-            let mut args = vec!["repo", "list"];
-            if !owner.is_empty() {
-                args.push(&owner);
-            }
-            args.extend([
-                "--limit",
-                "200",
-                "--json",
-                "nameWithOwner,description,isPrivate,updatedAt",
-            ]);
-            let fresh = gh_json::<Vec<GhRepo>>(&args);
-            let mut save = None;
-            if let Ok(mut guard) = state.lock() {
-                if let Ok(list) = &fresh {
-                    guard.cache.repos.insert(owner.clone(), list.clone());
-                    save = Some(guard.cache.clone());
+            // Sem cache, mostra logo os 20 mais recentes e depois completa a lista.
+            if !cached && let Ok(first) = fetch_repos(&owner, FIRST_PAGE) {
+                if let Ok(mut guard) = state.lock()
+                    && guard.wanted_owner == owner
+                    && guard.repos.is_none()
+                {
+                    guard.repos = Some(Ok(first));
                 }
-                if guard.wanted_owner == owner {
-                    let result = or_cached(fresh, guard.cache.repos.get(&owner));
-                    guard.repos = Some(result);
-                    guard.loading_repos = false;
-                }
+                ctx.request_repaint();
             }
+            store_repos(&state, &owner, fetch_repos(&owner, FULL_LIST), true);
             ctx.request_repaint();
-            if let Some(cache) = save {
-                cache.save();
+        });
+    }
+
+    /// Aquece o cache dos outros donos, um por vez, para a troca ser instantânea.
+    fn prefetch_owners(&self) {
+        let state = self.state.clone();
+        let current = self.owner_name();
+        let owners: Vec<String> = std::iter::once(String::new())
+            .chain(self.orgs.iter().cloned())
+            .filter(|owner| *owner != current)
+            .collect();
+        std::thread::spawn(move || {
+            for owner in owners {
+                store_repos(&state, &owner, fetch_repos(&owner, FULL_LIST), false);
             }
         });
     }
