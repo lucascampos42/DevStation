@@ -37,7 +37,7 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             cc.egui_ctx.set_theme(theme);
             theme::apply_palette(&cc.egui_ctx, theme::resolve(&cc.egui_ctx, theme));
-            Ok(Box::new(app::App::new(cc, settings)))
+            Ok(Box::new(app::App::new(&cc.egui_ctx, settings)))
         }),
     )
 }

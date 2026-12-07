@@ -108,7 +108,8 @@ pub(crate) struct App {
 }
 
 impl App {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, settings: settings::Settings) -> Self {
+    pub(crate) fn new(ctx: &egui::Context, settings: settings::Settings) -> Self {
+        let ctx = ctx.clone();
         let enabled = match &settings.sources {
             None => Source::ALL.to_vec(),
             Some(keys) => Source::ALL
@@ -155,7 +156,7 @@ impl App {
             scroll_match: false,
             scroll_list: false,
             theme: theme_preference(&settings.theme),
-            ctx: cc.egui_ctx.clone(),
+            ctx: ctx.clone(),
             index: Arc::new(Mutex::new(HashMap::new())),
             counts: Arc::new(Mutex::new(HashMap::new())),
             sort: SortBy::from_key(&settings.sort),
@@ -165,7 +166,7 @@ impl App {
             index_capped: Arc::new(AtomicBool::new(false)),
             indexed: None,
             update: if settings.check_updates {
-                crate::modules::history::update::spawn(cc.egui_ctx.clone())
+                crate::modules::history::update::spawn(ctx)
             } else {
                 Arc::new(Mutex::new(None))
             },

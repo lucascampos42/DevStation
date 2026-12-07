@@ -25,10 +25,14 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
         Self {
-            app: app::App::new(cc, settings::Settings::load()),
+            app: app::App::new(ctx, settings::Settings::load()),
         }
+    }
+
+    pub(crate) fn reload(&mut self) {
+        self.app.reload();
     }
 
     pub(crate) fn ui(&mut self, ui: &mut Ui) {

@@ -83,20 +83,23 @@ pub(crate) struct App {
     pub(crate) tools: Tools,
     pub(crate) system: System,
     pub(crate) history: History,
+    pub(crate) rail_expanded: bool,
     pub(crate) ctx: egui::Context,
     pub(crate) saved: settings::Settings,
     last_save: Instant,
 }
 
 impl App {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, settings: settings::Settings) -> Self {
+    pub(crate) fn new(ctx: &egui::Context, settings: settings::Settings) -> Self {
+        let ctx = ctx.clone();
         let theme = theme_preference(&settings.theme);
-        let monitor = Monitor::new(cc.egui_ctx.clone());
-        let docker = Docker::new(cc.egui_ctx.clone());
-        let repos = Repos::new(cc.egui_ctx.clone(), settings.repos_root.clone());
-        let tools = Tools::new(cc.egui_ctx.clone());
-        let system = System::new(cc.egui_ctx.clone());
-        let history = History::new(cc);
+        let monitor = Monitor::new(ctx.clone());
+        let docker = Docker::new(ctx.clone());
+        let repos = Repos::new(ctx.clone(), settings.repos_root.clone());
+        let tools = Tools::new(ctx.clone());
+        let system = System::new(ctx.clone());
+        let history = History::new(&ctx);
+        let rail_expanded = settings.rail_expanded;
         Self {
             module: Module::from_key(&settings.module),
             theme,
@@ -106,7 +109,8 @@ impl App {
             tools,
             system,
             history,
-            ctx: cc.egui_ctx.clone(),
+            rail_expanded,
+            ctx,
             saved: settings,
             last_save: Instant::now(),
         }
@@ -132,6 +136,7 @@ impl App {
             },
             module: self.module.key().to_string(),
             repos_root: self.repos.root.clone(),
+            rail_expanded: self.rail_expanded,
         }
     }
 
@@ -152,8 +157,42 @@ impl App {
     }
 }
 
+impl App {
+    /// Ctrl+1..6 abre um módulo; Ctrl+R relê o que o módulo mostra.
+    fn shortcuts(&mut self) {
+        let command = self.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        if !command {
+            return;
+        }
+        const DIGITS: [egui::Key; 6] = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+        ];
+        if let Some(index) = DIGITS
+            .iter()
+            .position(|key| self.ctx.input(|i| i.key_pressed(*key)))
+        {
+            self.module = Module::ALL[index];
+        } else if self.ctx.input(|i| i.key_pressed(egui::Key::R)) && !self.ctx.text_edit_focused() {
+            match self.module {
+                Module::Monitor => {}
+                Module::Docker => self.docker.refresh(),
+                Module::System => self.system.refresh(),
+                Module::Repos => self.repos.refresh(),
+                Module::Tools => self.tools.refresh(),
+                Module::History => self.history.reload(),
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.shortcuts();
         self.persist_settings();
 
         // Acompanha o tema do sistema enquanto a preferência for "Sistema".
@@ -179,5 +218,38 @@ pub(crate) fn theme_preference(key: &str) -> egui::ThemePreference {
         "light" => egui::ThemePreference::Light,
         "dark" => egui::ThemePreference::Dark,
         _ => egui::ThemePreference::System,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desenha cada módulo numa janela simulada, sem abrir janela de verdade.
+    /// Pega pânico de layout e texto que não cabe sem precisar de captura de tela.
+    #[test]
+    fn every_module_renders_offscreen() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = App::new(&ctx, settings::Settings::default());
+        for expanded in [true, false] {
+            app.rail_expanded = expanded;
+            for size in [egui::vec2(900.0, 600.0), egui::vec2(1280.0, 820.0)] {
+                for module in Module::ALL {
+                    app.module = module;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        app.rail_panel(ui);
+                        app.header_panel(ui);
+                        app.status_panel(ui);
+                        app.content_panel(ui);
+                    });
+                    output.textures_delta.clear();
+                }
+            }
+        }
     }
 }

@@ -150,6 +150,11 @@ impl Docker {
         self.action.lock().ok().and_then(|guard| guard.clone())
     }
 
+    /// Relê as três listas agora, sem esperar o ciclo de 3 s.
+    pub(crate) fn refresh(&self) {
+        collect_once(self.lists.clone(), self.ctx.clone());
+    }
+
     /// Ações que pedem confirmação passam por `ask`; iniciar é imediato.
     pub(crate) fn ask(&mut self, action: Action, subject: &str) {
         let (heading, label, danger) = match &action {
@@ -240,21 +245,32 @@ impl Docker {
 fn spawn_refresh(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
     std::thread::spawn(move || {
         loop {
-            let result = cli::collect();
-            if let Ok(mut guard) = lists.lock() {
-                guard.seq += 1;
-                match result {
-                    Ok((containers, images, volumes)) => {
-                        guard.containers = containers;
-                        guard.images = images;
-                        guard.volumes = volumes;
-                        guard.error = None;
-                    }
-                    Err(err) => guard.error = Some(format!("{err:#}")),
-                }
-            }
+            collect_into(&lists);
             ctx.request_repaint();
             std::thread::sleep(Duration::from_secs(3));
         }
     });
+}
+
+fn collect_once(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        collect_into(&lists);
+        ctx.request_repaint();
+    });
+}
+
+fn collect_into(lists: &Arc<Mutex<Lists>>) {
+    let result = cli::collect();
+    if let Ok(mut guard) = lists.lock() {
+        guard.seq += 1;
+        match result {
+            Ok((containers, images, volumes)) => {
+                guard.containers = containers;
+                guard.images = images;
+                guard.volumes = volumes;
+                guard.error = None;
+            }
+            Err(err) => guard.error = Some(format!("{err:#}")),
+        }
+    }
 }

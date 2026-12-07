@@ -14,16 +14,37 @@ pub(crate) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 impl App {
     pub(crate) fn rail_panel(&mut self, ui: &mut Ui) {
+        const COLLAPSED: f32 = 64.0;
+        const EXPANDED: f32 = 196.0;
+        let width = if self.rail_expanded {
+            EXPANDED
+        } else {
+            COLLAPSED
+        };
+        let inner = width - 24.0;
         egui::Panel::left("rail")
-            .exact_size(64.0)
+            .exact_size(width)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(12.0);
-                    brand(ui);
-                    ui.add_space(16.0);
-                    for module in Module::ALL {
-                        if module_button(ui, module, self.module == module).clicked() {
+                    brand(ui, self.rail_expanded, inner);
+                    ui.add_space(10.0);
+                    if rail_toggle(ui, self.rail_expanded, inner).clicked() {
+                        self.rail_expanded = !self.rail_expanded;
+                    }
+                    ui.add_space(12.0);
+                    for (index, module) in Module::ALL.into_iter().enumerate() {
+                        if module_button(
+                            ui,
+                            module,
+                            index,
+                            self.module == module,
+                            self.rail_expanded,
+                            inner,
+                        )
+                        .clicked()
+                        {
                             self.module = module;
                         }
                         ui.add_space(6.0);
@@ -114,6 +135,12 @@ impl App {
                                 .font(theme::mono(11.5))
                                 .color(theme::faint()),
                         );
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("Ctrl+1…6 troca de módulo · Ctrl+R relê")
+                                .font(theme::mono(11.5))
+                                .color(theme::faint()),
+                        );
                     });
                 });
                 let rect = ui.max_rect();
@@ -140,23 +167,101 @@ impl App {
 }
 
 /// Marca do app no topo do rail: um quadrado na cor de destaque com a inicial.
-fn brand(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, theme::accent_soft());
+fn brand(ui: &mut Ui, expanded: bool, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
+    let icon = if expanded {
+        egui::Rect::from_min_size(rect.min, egui::vec2(32.0, 32.0))
+    } else {
+        egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0))
+    };
+    ui.painter().rect_filled(icon, 9.0, theme::accent_soft());
     ui.painter().text(
-        rect.center(),
+        icon.center(),
         egui::Align2::CENTER_CENTER,
         "D",
         theme::display(17.0),
         theme::accent(),
     );
+    if expanded {
+        ui.painter().text(
+            egui::pos2(icon.right() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "DevStation",
+            theme::display(14.0),
+            theme::text(),
+        );
+    }
 }
 
-fn module_button(ui: &mut Ui, module: Module, active: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::click());
+/// Botão de recolher/expandir o menu; no modo recolhido fica só a seta.
+fn rail_toggle(ui: &mut Ui, expanded: bool, width: f32) -> Response {
+    let hint = if expanded {
+        "Recolher o menu"
+    } else {
+        "Expandir o menu"
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(module.title());
+        .on_hover_text(hint);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 7.0, theme::hover());
+    }
+    let color = if response.hovered() {
+        theme::text()
+    } else {
+        theme::faint()
+    };
+    let stroke = Stroke::new(1.5, color);
+    let center = rect.center();
+    if expanded {
+        ui.painter().text(
+            egui::pos2(rect.left() + 10.0, center.y),
+            egui::Align2::LEFT_CENTER,
+            "Recolher",
+            theme::ui(11.5),
+            color,
+        );
+        let x = rect.right() - 14.0;
+        ui.painter().add(egui::Shape::line(
+            vec![
+                egui::pos2(x + 3.0, center.y - 5.0),
+                egui::pos2(x - 2.0, center.y),
+                egui::pos2(x + 3.0, center.y + 5.0),
+            ],
+            stroke,
+        ));
+    } else {
+        ui.painter().add(egui::Shape::line(
+            vec![
+                egui::pos2(center.x - 3.0, center.y - 5.0),
+                egui::pos2(center.x + 2.0, center.y),
+                egui::pos2(center.x - 3.0, center.y + 5.0),
+            ],
+            stroke,
+        ));
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    response
+}
+
+fn module_button(
+    ui: &mut Ui,
+    module: Module,
+    index: usize,
+    active: bool,
+    expanded: bool,
+    width: f32,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{}\n{} · Ctrl+{}",
+            module.title(),
+            module.hint(),
+            index + 1
+        ));
 
     let bg = if active {
         Some(theme::accent_soft())
@@ -183,7 +288,21 @@ fn module_button(ui: &mut Ui, module: Module, active: bool) -> Response {
     } else {
         theme::faint()
     };
-    module_icon(ui.painter(), rect.center(), module, color);
+    let icon_center = if expanded {
+        egui::pos2(rect.left() + 20.0, rect.center().y)
+    } else {
+        rect.center()
+    };
+    module_icon(ui.painter(), icon_center, module, color);
+    if expanded {
+        ui.painter().text(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            module.title(),
+            theme::ui(12.5),
+            color,
+        );
+    }
 
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, active, module.title())

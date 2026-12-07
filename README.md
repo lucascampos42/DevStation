@@ -28,6 +28,12 @@ trava esperando um comando externo.
 Ações destrutivas ou privilegiadas pedem confirmação; a elevação usa `pkexec`
 e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
+### Atalhos
+
+- `Ctrl+1` … `Ctrl+6`: abre Monitor, Docker, Sistema, Repositórios, Ferramentas ou Histórico
+- `Ctrl+R`: relê os dados do módulo aberto
+- No Histórico: `F5` recarrega, `F1` abre a ajuda e `Delete` move a conversa para a lixeira
+
 ### Requisitos
 
 - Linux com OpenGL (interface em `egui`/`eframe`)
@@ -43,8 +49,10 @@ cargo run
 ```
 
 Preferências (tema, tamanho da janela, último módulo e pasta de repositórios)
-ficam em `~/.local/share/devstation/settings.json`. O módulo Histórico mantém
-as preferências próprias do chathist em `~/.local/share/chathist/settings.json`.
+ficam em `~/.local/share/devstation/settings.json`. O menu da esquerda mostra os
+nomes dos módulos e pode ser recolhido ao modo só de ícones pelo botão
+**Recolher**, no topo do menu. O módulo Histórico mantém as preferências próprias
+do chathist em `~/.local/share/chathist/settings.json`.
 
 ### Instalar o atalho no menu
 

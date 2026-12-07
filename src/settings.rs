@@ -15,6 +15,8 @@ pub struct Settings {
     pub module: String,
     /// Pasta varrida pelo gerenciador de repositórios.
     pub repos_root: String,
+    /// Rail da esquerda mostrando os nomes dos módulos.
+    pub rail_expanded: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             window: None,
             module: "monitor".to_string(),
             repos_root: "~/development".to_string(),
+            rail_expanded: true,
         }
     }
 }
@@ -70,6 +73,7 @@ mod tests {
             window: Some([1100.0, 700.0]),
             module: "docker".to_string(),
             repos_root: "~/dev".to_string(),
+            rail_expanded: false,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
@@ -78,6 +82,7 @@ mod tests {
         assert_eq!(partial.theme, "dark");
         assert_eq!(partial.module, "monitor");
         assert_eq!(partial.repos_root, "~/development");
+        assert!(partial.rail_expanded);
         assert_eq!(partial.window, None);
     }
 }

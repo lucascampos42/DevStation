@@ -1,4 +1,5 @@
-//! Cartões do Monitor.
+//! Cartões do Monitor em uma grade de três linhas: métricas no topo, I/O no
+//! meio e detalhe embaixo.
 
 use std::collections::VecDeque;
 
@@ -8,7 +9,6 @@ use egui::{Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke
 use super::{CpuInfo, HISTORY, Monitor, Snapshot, pct};
 use crate::format::{elide, fmt_bytes, fmt_rate};
 use crate::theme;
-use crate::ui::widgets::section_title;
 
 const GAP: f32 = 14.0;
 
@@ -39,7 +39,7 @@ impl Monitor {
                     .show(ui, |ui| {
                         if let Some(error) = &snap.error {
                             card(ui, ui.available_width(), 90.0, |ui| {
-                                section_title(ui, "Monitor");
+                                head(ui, "Monitor", None);
                                 ui.label(
                                     RichText::new(error)
                                         .font(theme::ui(13.0))
@@ -49,34 +49,31 @@ impl Monitor {
                             return;
                         }
 
-                        let w = (ui.available_width() - GAP * 2.0) / 3.0;
+                        let total = ui.available_width();
+                        let cpu_w = ((total - GAP) * 2.0 / 3.0).floor();
                         ui.horizontal(|ui| {
-                            cpu_card(ui, w, 176.0, &snap, &self.cpu_hist);
+                            cpu_card(ui, cpu_w, 190.0, &snap, &self.cpu_hist);
                             ui.add_space(GAP);
-                            mem_card(ui, w, 176.0, &snap, &self.mem_hist);
-                            ui.add_space(GAP);
-                            gpu_card(ui, w, 176.0, &snap);
+                            mem_card(ui, total - GAP - cpu_w, 190.0, &snap, &self.mem_hist);
                         });
 
                         ui.add_space(GAP);
-                        let w2 = (ui.available_width() - GAP) / 2.0;
+                        let third = ((total - GAP * 2.0) / 3.0).floor();
                         ui.horizontal(|ui| {
-                            disks_card(ui, w2, 192.0, &snap);
+                            gpu_card(ui, third, 200.0, &snap);
                             ui.add_space(GAP);
-                            net_card(ui, w2, 192.0, &snap, &self.rx_hist, &self.tx_hist);
+                            net_card(ui, third, 200.0, &snap, &self.rx_hist, &self.tx_hist);
+                            ui.add_space(GAP);
+                            disks_card(ui, total - GAP * 2.0 - third * 2.0, 200.0, &snap);
                         });
 
                         ui.add_space(GAP);
-                        let wp = ((ui.available_width() - GAP) * 0.64).round();
-                        let wt = ui.available_width() - GAP - wp;
+                        let procs_w = ((total - GAP) * 2.0 / 3.0).floor();
                         ui.horizontal(|ui| {
-                            procs_card(ui, wp, 214.0, &snap);
+                            procs_card(ui, procs_w, 268.0, &snap);
                             ui.add_space(GAP);
-                            temps_card(ui, wt, 214.0, &snap);
+                            temps_card(ui, total - GAP - procs_w, 268.0, &snap);
                         });
-
-                        ui.add_space(GAP);
-                        system_card(ui, &snap);
                     });
             });
     }
@@ -90,7 +87,7 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
             Frame::new()
                 .fill(theme::raised())
                 .stroke(Stroke::new(1.0, theme::hairline()))
-                .corner_radius(12)
+                .corner_radius(14)
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.set_width((width - 32.0).max(40.0));
@@ -99,6 +96,27 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
                 });
         },
     );
+}
+
+/// Título do cartão com um valor curto alinhado à direita.
+fn head(ui: &mut Ui, title: &str, right: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .font(theme::ui(11.0))
+                .color(theme::faint()),
+        );
+        if let Some(right) = right {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(right)
+                        .font(theme::mono(10.5))
+                        .color(theme::faint()),
+                );
+            });
+        }
+    });
+    ui.add_space(6.0);
 }
 
 fn small(ui: &mut Ui, text: &str) {
@@ -111,6 +129,18 @@ fn small(ui: &mut Ui, text: &str) {
 
 fn big(ui: &mut Ui, text: &str, color: Color32) {
     ui.label(RichText::new(text).font(theme::display(30.0)).color(color));
+}
+
+fn mid(ui: &mut Ui, text: &str, color: Color32) {
+    ui.label(RichText::new(text).font(theme::display(20.0)).color(color));
+}
+
+fn value_color(fraction: f32) -> Color32 {
+    if fraction >= 90.0 {
+        theme::danger()
+    } else {
+        theme::text()
+    }
 }
 
 fn bar(ui: &mut Ui, fraction: f32) {
@@ -129,26 +159,60 @@ fn bar(ui: &mut Ui, fraction: f32) {
     }
 }
 
-fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, height: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-    if data.len() < 2 {
-        return;
-    }
-    let max = data.iter().copied().fold(1.0_f32, f32::max);
+fn spark_points(rect: egui::Rect, data: &VecDeque<f32>, max: f32) -> Vec<egui::Pos2> {
     let step = rect.width() / (HISTORY - 1) as f32;
     let offset = (HISTORY - data.len()) as f32 * step;
-    let points: Vec<egui::Pos2> = data
-        .iter()
+    data.iter()
         .enumerate()
         .map(|(i, value)| {
             let x = rect.left() + offset + i as f32 * step;
             let y = rect.bottom() - 1.0 - (value / max).clamp(0.0, 1.0) * (rect.height() - 2.0);
             egui::pos2(x, y)
         })
-        .collect();
+        .collect()
+}
+
+fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, height: f32) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1.0, theme::hairline()),
+    );
+    if data.len() < 2 {
+        return;
+    }
+    let max = data.iter().copied().fold(1.0_f32, f32::max);
+    let points = spark_points(rect, data, max);
+    if let Some(last) = points.last() {
+        ui.painter().circle_filled(*last, 2.4, color);
+    }
     ui.painter()
         .add(egui::Shape::line(points, Stroke::new(1.4, color)));
+}
+
+/// Duas séries na mesma escala, para download e upload dividirem um gráfico.
+fn sparkline_pair(ui: &mut Ui, rx: &VecDeque<f32>, tx: &VecDeque<f32>, height: f32) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1.0, theme::hairline()),
+    );
+    let max = rx.iter().chain(tx.iter()).copied().fold(1.0_f32, f32::max);
+    for (data, color) in [(tx, theme::dim()), (rx, theme::accent())] {
+        if data.len() < 2 {
+            continue;
+        }
+        let points = spark_points(rect, data, max);
+        if let Some(last) = points.last() {
+            ui.painter().circle_filled(*last, 2.4, color);
+        }
+        ui.painter()
+            .add(egui::Shape::line(points, Stroke::new(1.4, color)));
+    }
 }
 
 fn core_bars(ui: &mut Ui, cores: &[CpuInfo], height: f32) {
@@ -185,63 +249,85 @@ fn core_bars(ui: &mut Ui, cores: &[CpuInfo], height: f32) {
 
 fn cpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, hist: &VecDeque<f32>) {
     card(ui, width, height, |ui| {
-        section_title(ui, "CPU");
-        big(ui, &format!("{:.0}%", snap.cpu), theme::text());
-        let freq = average_ghz(&snap.cores);
-        small(
-            ui,
-            &format!(
-                "{} núcleos · {freq} · load {:.2}",
-                snap.cores.len(),
-                snap.load.0
-            ),
-        );
+        head(ui, "CPU", Some(&format!("{} núcleos", snap.cores.len())));
+        ui.horizontal(|ui| {
+            big(ui, &format!("{:.0}%", snap.cpu), value_color(snap.cpu));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                small(
+                    ui,
+                    &format!("{} · load {:.2}", average_ghz(&snap.cores), snap.load.0),
+                );
+            });
+        });
+        ui.add_space(6.0);
+        sparkline(ui, hist, theme::accent(), 34.0);
         ui.add_space(8.0);
         core_bars(ui, &snap.cores, 30.0);
-        ui.add_space(8.0);
-        sparkline(ui, hist, theme::accent(), 24.0);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            small(ui, "por núcleo");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let peak = hist.iter().copied().fold(0.0_f32, f32::max);
+                small(ui, &format!("pico {}%", peak.round() as u32));
+            });
+        });
     });
 }
 
 fn mem_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, hist: &VecDeque<f32>) {
     let used_pct = pct(snap.mem_used, snap.mem_total);
+    let swap_pct = pct(snap.swap_used, snap.swap_total);
     card(ui, width, height, |ui| {
-        section_title(ui, "Memória");
-        big(ui, &format!("{used_pct:.0}%"), theme::text());
-        small(
+        head(
             ui,
-            &format!(
+            "Memória",
+            Some(&format!(
                 "{} / {}",
                 fmt_bytes(snap.mem_used),
                 fmt_bytes(snap.mem_total)
-            ),
+            )),
         );
+        big(ui, &format!("{used_pct:.0}%"), value_color(used_pct));
+        small(ui, "em uso");
         ui.add_space(8.0);
         bar(ui, used_pct / 100.0);
-        ui.add_space(8.0);
-        small(
-            ui,
-            &format!(
-                "swap {} / {}",
-                fmt_bytes(snap.swap_used),
-                fmt_bytes(snap.swap_total)
-            ),
-        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            small(ui, "swap");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                small(
+                    ui,
+                    &format!(
+                        "{} / {}",
+                        fmt_bytes(snap.swap_used),
+                        fmt_bytes(snap.swap_total)
+                    ),
+                );
+            });
+        });
         ui.add_space(6.0);
-        sparkline(ui, hist, theme::accent(), 22.0);
+        bar(ui, swap_pct / 100.0);
+        ui.add_space(10.0);
+        sparkline(ui, hist, theme::accent(), 28.0);
     });
 }
 
 fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
     card(ui, width, height, |ui| {
-        section_title(ui, "GPU");
+        let count = snap.gpus.len();
+        let badge = (count > 1).then(|| format!("1 de {count}"));
+        head(ui, "GPU", badge.as_deref());
         let Some(gpu) = snap.gpus.first() else {
             big(ui, "—", theme::faint());
             small(ui, "nenhuma GPU exposta pelo driver");
             return;
         };
         match gpu.usage {
-            Some(usage) => big(ui, &format!("{usage:.0}%"), theme::text()),
+            Some(usage) => {
+                big(ui, &format!("{usage:.0}%"), value_color(usage));
+                ui.add_space(4.0);
+                bar(ui, usage / 100.0);
+            }
             None => big(ui, "N/A", theme::faint()),
         }
         ui.add(
@@ -255,12 +341,17 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
         ui.add_space(8.0);
         match (gpu.used_memory, gpu.total_memory) {
             (Some(used), Some(total)) => {
-                small(
-                    ui,
-                    &format!("VRAM {} / {}", fmt_bytes(used), fmt_bytes(total)),
-                );
+                let used_pct = pct(used, total);
+                ui.horizontal(|ui| {
+                    small(ui, "VRAM");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        small(ui, &format!("{} / {}", fmt_bytes(used), fmt_bytes(total)));
+                    });
+                });
                 ui.add_space(6.0);
-                bar(ui, pct(used, total) / 100.0);
+                bar(ui, used_pct / 100.0);
+                ui.add_space(4.0);
+                small(ui, &format!("{used_pct:.0}% da memória de vídeo"));
             }
             _ => small(ui, "VRAM indisponível"),
         }
@@ -274,16 +365,15 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
 fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
     card(ui, width, height, |ui| {
         let extra = snap.disks.len().saturating_sub(3);
-        if extra > 0 {
-            section_title(ui, &format!("Discos (+{extra})"));
-        } else {
-            section_title(ui, "Discos");
-        }
+        let badge = (extra > 0).then(|| format!("+{extra}"));
+        head(ui, "Discos", badge.as_deref());
         if snap.disks.is_empty() {
             small(ui, "nenhum disco encontrado");
             return;
         }
-        for disk in snap.disks.iter().take(3) {
+        let shown = snap.disks.iter().take(3);
+        let last = snap.disks.len().min(3);
+        for (index, disk) in shown.enumerate() {
             ui.horizontal(|ui| {
                 ui.add(
                     Label::new(
@@ -301,18 +391,25 @@ fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
                     );
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             bar(ui, pct(disk.used, disk.total) / 100.0);
             ui.add_space(3.0);
-            small(
-                ui,
-                &format!(
-                    "R {} · W {}",
-                    fmt_rate(disk.read_bps),
-                    fmt_rate(disk.write_bps)
-                ),
-            );
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                small(
+                    ui,
+                    &format!(
+                        "R {} · W {}",
+                        fmt_rate(disk.read_bps),
+                        fmt_rate(disk.write_bps)
+                    ),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    small(ui, &format!("{:.0}%", pct(disk.used, disk.total)));
+                });
+            });
+            if index + 1 < last {
+                ui.add_space(8.0);
+            }
         }
     });
 }
@@ -326,45 +423,34 @@ fn net_card(
     tx: &VecDeque<f32>,
 ) {
     card(ui, width, height, |ui| {
-        section_title(ui, "Rede");
+        head(ui, "Rede", None);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("↓ download")
-                    .font(theme::ui(12.0))
-                    .color(theme::dim()),
-            );
+            rate(ui, "↓ download", snap.rx_bps, theme::accent());
+            ui.add_space(18.0);
+            rate(ui, "↑ upload", snap.tx_bps, theme::dim());
+        });
+        ui.add_space(8.0);
+        sparkline_pair(ui, rx, tx, 58.0);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            small(ui, &format!("total ↓ {}", fmt_bytes(snap.rx_total)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                small(ui, &fmt_rate(snap.rx_bps));
+                small(ui, &format!("↑ {}", fmt_bytes(snap.tx_total)));
             });
         });
-        sparkline(ui, rx, theme::accent(), 26.0);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("↑ upload")
-                    .font(theme::ui(12.0))
-                    .color(theme::dim()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                small(ui, &fmt_rate(snap.tx_bps));
-            });
-        });
-        sparkline(ui, tx, theme::dim(), 26.0);
-        ui.add_space(6.0);
-        small(
-            ui,
-            &format!(
-                "total ↓ {} · ↑ {}",
-                fmt_bytes(snap.rx_total),
-                fmt_bytes(snap.tx_total)
-            ),
-        );
+    });
+}
+
+fn rate(ui: &mut Ui, label: &str, value: u64, color: Color32) {
+    ui.vertical(|ui| {
+        small(ui, label);
+        mid(ui, &fmt_rate(value), color);
     });
 }
 
 fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
     card(ui, width, height, |ui| {
-        section_title(ui, "Processos por CPU");
+        head(ui, "Processos", Some("top 8 por CPU"));
         if snap.procs.is_empty() {
             small(ui, "sem processos ativos no instante da amostra");
             return;
@@ -373,9 +459,9 @@ fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
             .num_columns(4)
             .spacing([12.0, 5.0])
             .show(ui, |ui| {
-                for head in ["PID", "NOME", "CPU", "MEM"] {
+                for title in ["PID", "NOME", "CPU", "MEM"] {
                     ui.label(
-                        RichText::new(head)
+                        RichText::new(title)
                             .font(theme::mono(10.0))
                             .color(theme::faint()),
                     );
@@ -388,10 +474,13 @@ fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
                             .font(theme::mono(11.5))
                             .color(theme::faint()),
                     );
-                    ui.label(
-                        RichText::new(elide(&process.name, 36))
-                            .font(theme::ui(12.0))
-                            .color(theme::text()),
+                    ui.add(
+                        Label::new(
+                            RichText::new(elide(&process.name, 30))
+                                .font(theme::ui(12.0))
+                                .color(theme::text()),
+                        )
+                        .truncate(),
                     );
                     right(ui, &format!("{:.1}%", process.cpu));
                     right(ui, &fmt_bytes(process.memory));
@@ -413,72 +502,58 @@ fn right(ui: &mut Ui, text: &str) {
 
 fn temps_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
     card(ui, width, height, |ui| {
-        section_title(ui, "Temperaturas");
+        head(
+            ui,
+            "Temperaturas",
+            Some(&format!("{} sensores", snap.temps.len())),
+        );
         if snap.temps.is_empty() {
             small(ui, "sem sensores expostos");
-            return;
-        }
-        for (label, temperature) in snap.temps.iter().take(6) {
-            ui.horizontal(|ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(elide(label, 20))
-                            .font(theme::ui(12.0))
-                            .color(theme::dim()),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let color = if *temperature >= 85.0 {
-                        theme::danger()
-                    } else if *temperature >= 70.0 {
-                        theme::accent()
-                    } else {
-                        theme::dim()
-                    };
-                    ui.label(
-                        RichText::new(format!("{temperature:.0} °C"))
-                            .font(theme::mono(11.0))
-                            .color(color),
+        } else {
+            for (label, temperature) in snap.temps.iter().take(7) {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(elide(label, 16))
+                                .font(theme::ui(12.0))
+                                .color(theme::dim()),
+                        )
+                        .truncate(),
                     );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let color = if *temperature >= 85.0 {
+                            theme::danger()
+                        } else if *temperature >= 70.0 {
+                            theme::accent()
+                        } else {
+                            theme::dim()
+                        };
+                        ui.label(
+                            RichText::new(format!("{temperature:.0} °C"))
+                                .font(theme::mono(11.0))
+                                .color(color),
+                        );
+                    });
                 });
-            });
-            ui.add_space(6.0);
+                ui.add_space(6.0);
+            }
         }
-    });
-}
-
-fn system_card(ui: &mut Ui, snap: &Snapshot) {
-    card(ui, ui.available_width(), 58.0, |ui| {
-        ui.horizontal_centered(|ui| {
-            small(ui, &format!("uptime {}", fmt_uptime(snap.uptime)));
-            ui.add_space(18.0);
-            small(
-                ui,
-                &format!(
-                    "load {:.2} {:.2} {:.2}",
-                    snap.load.0, snap.load.1, snap.load.2
-                ),
-            );
-            ui.add_space(18.0);
-            small(
-                ui,
-                &format!(
-                    "{} núcleos · {}",
-                    snap.cores.len(),
-                    average_ghz(&snap.cores)
-                ),
-            );
-            ui.add_space(18.0);
-            small(
-                ui,
-                &format!(
-                    "swap {} / {}",
-                    fmt_bytes(snap.swap_used),
-                    fmt_bytes(snap.swap_total)
-                ),
-            );
-        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(6.0);
+        small(ui, &format!("uptime {}", fmt_uptime(snap.uptime)));
+        ui.add_space(3.0);
+        small(
+            ui,
+            &format!(
+                "load {:.2} {:.2} {:.2} · {} núcleos · {}",
+                snap.load.0,
+                snap.load.1,
+                snap.load.2,
+                snap.cores.len(),
+                average_ghz(&snap.cores)
+            ),
+        );
     });
 }
 
