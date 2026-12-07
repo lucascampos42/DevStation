@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
+  # Chamado pelo release.yml antes de gerar os binários.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
