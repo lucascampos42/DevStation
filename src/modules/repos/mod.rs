@@ -8,7 +8,9 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::proc;
+use crate::ui::modals::ConfirmRequest;
 
+mod github;
 mod ui;
 
 /// Até onde descer procurando pastas `.git`.
@@ -23,6 +25,7 @@ pub(crate) struct Repo {
     pub(crate) ahead: u32,
     pub(crate) behind: u32,
     pub(crate) last: String,
+    pub(crate) compose: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -31,6 +34,8 @@ pub(crate) struct Changes {
     pub(crate) files: Vec<(String, String)>,
     pub(crate) commits: Vec<(String, String)>,
     pub(crate) branches: Vec<String>,
+    pub(crate) dir: String,
+    pub(crate) compose: Option<String>,
     pub(crate) error: Option<String>,
 }
 
@@ -47,7 +52,20 @@ pub(crate) struct Repos {
     pub(crate) selected: Option<PathBuf>,
     scan: Arc<Mutex<Scan>>,
     changes: Arc<Mutex<Option<Changes>>>,
+    message: Arc<Mutex<Option<String>>>,
+    confirm: Option<ConfirmRequest>,
+    pending: Option<ComposeJob>,
+    /// Caminhos dos repos favoritos, mostrados no topo da lista.
+    pub(crate) favorites: Vec<String>,
+    pub(crate) github: github::GitHub,
     ctx: egui::Context,
+}
+
+#[derive(Clone)]
+struct ComposeJob {
+    dir: String,
+    file: String,
+    down: bool,
 }
 
 impl Repos {
@@ -57,9 +75,15 @@ impl Repos {
             selected: None,
             scan: Arc::new(Mutex::new(Scan::default())),
             changes: Arc::new(Mutex::new(None)),
+            message: Arc::new(Mutex::new(None)),
+            confirm: None,
+            pending: None,
+            favorites: Vec::new(),
+            github: github::GitHub::new(ctx.clone()),
             ctx,
         };
         repos.refresh();
+        repos.github.start_watcher();
         repos
     }
 
@@ -87,12 +111,29 @@ impl Repos {
         });
     }
 
+    pub(crate) fn entries(&self) -> Vec<Repo> {
+        self.scan
+            .lock()
+            .ok()
+            .map(|guard| guard.repos.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn select_path(&mut self, path: &Path) {
+        if let Some(repo) = self.entries().into_iter().find(|repo| repo.path == path) {
+            self.select(&repo);
+        }
+    }
+
     pub(crate) fn select(&mut self, repo: &Repo) {
         let path = repo.path.clone();
         if self.selected.as_ref() == Some(&path) {
             return;
         }
         self.selected = Some(path.clone());
+        if let Ok(mut guard) = self.message.lock() {
+            *guard = None;
+        }
         self.load_changes(path);
     }
 
@@ -100,6 +141,68 @@ impl Repos {
         if let Some(path) = self.selected.clone() {
             self.load_changes(path);
         }
+    }
+
+    pub(crate) fn ask_compose(&mut self, dir: &str, file: &str, down: bool) {
+        let job = ComposeJob {
+            dir: dir.to_string(),
+            file: file.to_string(),
+            down,
+        };
+        if !down {
+            self.run_compose(job);
+            return;
+        }
+        self.confirm = Some(ConfirmRequest {
+            heading: "Derrubar os containers deste projeto?".to_string(),
+            body: format!(
+                "`docker compose -f {file} down` para e remove os containers e a rede \
+                 do projeto em {dir}.\n\nVolumes e imagens são mantidos."
+            ),
+            action: "Derrubar".to_string(),
+            danger: true,
+        });
+        self.pending = Some(job);
+    }
+
+    fn run_compose(&mut self, job: ComposeJob) {
+        let message = self.message.clone();
+        let ctx = self.ctx.clone();
+        if let Ok(mut guard) = message.lock() {
+            *guard = Some(if job.down {
+                "Derrubando containers…".to_string()
+            } else {
+                "Subindo containers…".to_string()
+            });
+        }
+        ctx.request_repaint();
+        std::thread::spawn(move || {
+            let compose_file = std::path::Path::new(&job.dir).join(&job.file);
+            let file = compose_file.display().to_string();
+            let args: Vec<&str> = if job.down {
+                vec!["compose", "-f", &file, "down"]
+            } else {
+                vec!["compose", "-f", &file, "up", "-d"]
+            };
+            let text = if std::path::Path::new(&job.dir).is_dir() {
+                match proc::run("docker", &args) {
+                    Ok(_) => {
+                        if job.down {
+                            "Containers derrubados".to_string()
+                        } else {
+                            "Containers no ar".to_string()
+                        }
+                    }
+                    Err(err) => format!("Falha: {err:#}"),
+                }
+            } else {
+                format!("Pasta não encontrada: {}", job.dir)
+            };
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn load_changes(&mut self, path: PathBuf) {
@@ -169,6 +272,7 @@ fn read_repo(path: &Path) -> Repo {
         branch: "—".to_string(),
         ..Repo::default()
     };
+    repo.compose = compose_file(path).map(|name| name.to_string());
     let Ok(raw) = proc::run(
         "git",
         &[
@@ -213,9 +317,23 @@ fn read_repo(path: &Path) -> Repo {
     repo
 }
 
+/// Nome do arquivo Compose na raiz do repositório, se existir.
+fn compose_file(path: &Path) -> Option<&'static str> {
+    [
+        "compose.yml",
+        "compose.yaml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+    ]
+    .into_iter()
+    .find(|name| path.join(name).is_file())
+}
+
 fn read_changes(path: &Path) -> Changes {
     let mut changes = Changes {
         path: path.display().to_string(),
+        dir: path.display().to_string(),
+        compose: compose_file(path).map(|name| name.to_string()),
         ..Changes::default()
     };
     let dir = path.display().to_string();
@@ -256,6 +374,16 @@ fn read_changes(path: &Path) -> Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_compose_file() {
+        let dir = std::env::temp_dir().join(format!("devstation-compose-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(compose_file(&dir), None);
+        std::fs::write(dir.join("compose.yaml"), "services: {}").unwrap();
+        assert_eq!(compose_file(&dir), Some("compose.yaml"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn expands_home_prefix() {

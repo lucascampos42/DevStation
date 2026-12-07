@@ -299,6 +299,23 @@ impl Session {
         }
     }
 
+    /// Argumentos do agente para abrir no terminal, sem shell no meio.
+    pub fn reopen_argv(&self) -> Option<Vec<String>> {
+        let (program, args): (&str, Vec<&str>) = match self.source {
+            Source::OpenCode => ("opencode", vec!["--session", &self.id]),
+            Source::Claude => ("claude", vec!["--resume", &self.id]),
+            Source::Codex => ("codex", vec!["resume", &self.id]),
+            Source::Goose => (
+                "goose",
+                vec!["session", "--resume", "--session-id", &self.id],
+            ),
+            Source::Antigravity | Source::AntigravityIde => return None,
+        };
+        let mut argv = vec![program.to_string()];
+        argv.extend(args.into_iter().map(str::to_string));
+        Some(argv)
+    }
+
     pub fn project_name(&self) -> String {
         Self::project_label(&self.project)
     }

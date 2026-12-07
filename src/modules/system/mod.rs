@@ -19,37 +19,67 @@ pub(crate) struct Info {
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) seq: u64,
+    pub(crate) cache_bytes: u64,
+    pub(crate) orphans: Vec<String>,
+    pub(crate) journal_usage: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LogState {
+    pub(crate) entries: Vec<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) loading: bool,
+    pub(crate) seq: u64,
 }
 
 pub(crate) struct System {
     info: Arc<Mutex<Info>>,
+    logs: Arc<Mutex<LogState>>,
     message: Arc<Mutex<Option<String>>>,
     pending: Option<Kind>,
     confirm: Option<ConfirmRequest>,
     ctx: egui::Context,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Packages,
     Flatpak,
+    Cache,
+    Journal,
+    Orphans(Vec<String>),
 }
 
 impl Kind {
-    fn heading(self) -> &'static str {
+    fn heading(&self) -> &'static str {
         match self {
             Kind::Packages => "Atualizar os pacotes do sistema?",
             Kind::Flatpak => "Atualizar os aplicativos flatpak?",
+            Kind::Cache => "Limpar o cache do pacman?",
+            Kind::Journal => "Reduzir o journal do systemd?",
+            Kind::Orphans(_) => "Remover os pacotes órfãos?",
         }
     }
 
-    fn body(self) -> &'static str {
+    fn body(&self) -> &'static str {
         match self {
             Kind::Packages => {
                 "Um `pacman -Syu` completo é executado. Uma senha do sistema pode ser pedida.\n\n\
                  Feche outros gerenciadores de pacotes antes de continuar."
             }
             Kind::Flatpak => "`flatpak update -y` é executado para todos os aplicativos.",
+            Kind::Cache => {
+                "`pacman -Sc` remove do cache só os pacotes que não estão instalados.\n\n\
+                 As versões instaladas continuam disponíveis para reinstalação offline."
+            }
+            Kind::Journal => {
+                "`journalctl --vacuum-size=200M` apaga os logs mais antigos do systemd até \
+                 o journal ficar em 200 MB.\n\nOs logs recentes são mantidos."
+            }
+            Kind::Orphans(_) => {
+                "`pacman -Rns` remove os pacotes que ninguém mais depende, com as \
+                 dependências e os arquivos de configuração.\n\nRevise a lista antes de continuar."
+            }
         }
     }
 }
@@ -58,12 +88,14 @@ impl System {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         let system = Self {
             info: Arc::new(Mutex::new(Info::default())),
+            logs: Arc::new(Mutex::new(LogState::default())),
             message: Arc::new(Mutex::new(None)),
             pending: None,
             confirm: None,
             ctx,
         };
         system.refresh();
+        system.refresh_logs();
         system
     }
 
@@ -84,14 +116,66 @@ impl System {
         });
     }
 
+    pub(crate) fn refresh_logs(&self) {
+        let slot = self.logs.clone();
+        let ctx = self.ctx.clone();
+        if let Ok(mut guard) = slot.lock() {
+            guard.loading = true;
+        }
+        ctx.request_repaint();
+        std::thread::spawn(move || {
+            let seq = slot.lock().map(|guard| guard.seq + 1).unwrap_or(1);
+            let state = match proc::output(
+                "journalctl",
+                &[
+                    "-p",
+                    "err",
+                    "-b",
+                    "-n",
+                    "200",
+                    "--no-pager",
+                    "-o",
+                    "short-iso",
+                ],
+            ) {
+                Ok(out) => LogState {
+                    entries: String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .map(str::to_string)
+                        .collect(),
+                    seq,
+                    loading: false,
+                    ..LogState::default()
+                },
+                Err(err) => LogState {
+                    error: Some(format!("{err:#}")),
+                    seq,
+                    loading: false,
+                    ..LogState::default()
+                },
+            };
+            if let Ok(mut guard) = slot.lock() {
+                *guard = state;
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub(crate) fn ask(&mut self, kind: Kind) {
-        self.pending = Some(kind);
-        self.confirm = Some(ConfirmRequest {
+        let action = match &kind {
+            Kind::Packages | Kind::Flatpak => "Atualizar",
+            Kind::Cache => "Limpar",
+            Kind::Journal => "Reduzir",
+            Kind::Orphans(_) => "Remover",
+        };
+        let request = ConfirmRequest {
             heading: kind.heading().to_string(),
             body: kind.body().to_string(),
-            action: "Atualizar".to_string(),
+            action: action.to_string(),
             danger: true,
-        });
+        };
+        self.pending = Some(kind);
+        self.confirm = Some(request);
     }
 
     fn run_update(&mut self, kind: Kind) {
@@ -106,6 +190,13 @@ impl System {
             let result = match kind {
                 Kind::Packages => proc::run("pkexec", &["pacman", "-Syu", "--noconfirm"]),
                 Kind::Flatpak => proc::run("flatpak", &["update", "-y"]),
+                Kind::Cache => proc::run("pkexec", &["pacman", "-Sc", "--noconfirm"]),
+                Kind::Journal => proc::run("pkexec", &["journalctl", "--vacuum-size=200M"]),
+                Kind::Orphans(list) => {
+                    let mut args = vec!["pacman", "-Rns", "--noconfirm"];
+                    args.extend(list.iter().map(String::as_str));
+                    proc::run("pkexec", &args)
+                }
             };
             let text = match result {
                 Ok(_) => "Atualização concluída".to_string(),
@@ -140,7 +231,27 @@ fn collect(seq: u64) -> Info {
         "flatpak",
         &["list", "--app", "--columns=application", "--noninteractive"],
     );
+    info.cache_bytes = dir_bytes(std::path::Path::new("/var/cache/pacman/pkg"));
+    info.orphans = proc::run("pacman", &["-Qtdq"])
+        .map(|raw| raw.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    info.journal_usage = proc::run("journalctl", &["--disk-usage"])
+        .map(|raw| raw.trim().to_string())
+        .unwrap_or_default();
     info
+}
+
+/// Soma o tamanho dos arquivos de um diretório, sem descer em subpastas.
+fn dir_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
 }
 
 fn checkupdates() -> Result<Vec<String>, String> {

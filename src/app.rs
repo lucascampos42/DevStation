@@ -19,18 +19,18 @@ pub(crate) enum Module {
     Docker,
     System,
     Repos,
-    Tools,
+    GitHub,
     History,
 }
 
 impl Module {
     pub(crate) const ALL: [Module; 6] = [
         Module::Monitor,
-        Module::Docker,
-        Module::System,
         Module::Repos,
-        Module::Tools,
+        Module::GitHub,
+        Module::Docker,
         Module::History,
+        Module::System,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -39,8 +39,8 @@ impl Module {
             Module::Docker => "Docker",
             Module::System => "Sistema",
             Module::Repos => "Repositórios",
-            Module::Tools => "Ferramentas",
-            Module::History => "Histórico",
+            Module::GitHub => "GitHub",
+            Module::History => "Histórico de IA",
         }
     }
 
@@ -48,10 +48,10 @@ impl Module {
         match self {
             Module::Monitor => "CPU, memória, GPU, discos e rede",
             Module::Docker => "Containers, imagens, volumes e logs",
-            Module::System => "Atualizações, pacotes e manutenção",
+            Module::System => "Atualizações, pacotes e ferramentas",
             Module::Repos => "Git, status, branches e alterações",
-            Module::Tools => "Serviços, processos e ferramentas",
-            Module::History => "Suas conversas com agentes de código",
+            Module::GitHub => "Projetos, PRs, issues e avisos",
+            Module::History => "Conversas com agentes de código",
         }
     }
 
@@ -61,12 +61,15 @@ impl Module {
             Module::Docker => "docker",
             Module::System => "system",
             Module::Repos => "repos",
-            Module::Tools => "tools",
+            Module::GitHub => "github",
             Module::History => "history",
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Self {
+        if key == "tools" {
+            return Module::System;
+        }
         Self::ALL
             .into_iter()
             .find(|module| module.key() == key)
@@ -84,6 +87,11 @@ pub(crate) struct App {
     pub(crate) system: System,
     pub(crate) history: History,
     pub(crate) rail_expanded: bool,
+    pub(crate) system_tab: usize,
+    pub(crate) alerts: crate::alerts::Alerts,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_query: String,
+    pub(crate) palette_focus: bool,
     pub(crate) ctx: egui::Context,
     pub(crate) saved: settings::Settings,
     last_save: Instant,
@@ -95,7 +103,11 @@ impl App {
         let theme = theme_preference(&settings.theme);
         let monitor = Monitor::new(ctx.clone());
         let docker = Docker::new(ctx.clone());
-        let repos = Repos::new(ctx.clone(), settings.repos_root.clone());
+        let mut repos = Repos::new(ctx.clone(), settings.repos_root.clone());
+        repos.github.orgs = settings.github_orgs.clone();
+        repos.favorites = settings.repo_favorites.clone();
+        repos.github.favorites = settings.github_favorites.clone();
+        repos.github.set_watch_config(settings.github_watch.clone());
         let tools = Tools::new(ctx.clone());
         let system = System::new(ctx.clone());
         let history = History::new(&ctx);
@@ -110,6 +122,11 @@ impl App {
             system,
             history,
             rail_expanded,
+            system_tab: 0,
+            alerts: crate::alerts::Alerts::default(),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_focus: false,
             ctx,
             saved: settings,
             last_save: Instant::now(),
@@ -137,6 +154,10 @@ impl App {
             module: self.module.key().to_string(),
             repos_root: self.repos.root.clone(),
             rail_expanded: self.rail_expanded,
+            github_orgs: self.repos.github.orgs.clone(),
+            github_watch: self.repos.github.watch_config(),
+            repo_favorites: self.repos.favorites.clone(),
+            github_favorites: self.repos.github.favorites.clone(),
         }
     }
 
@@ -177,13 +198,21 @@ impl App {
             .position(|key| self.ctx.input(|i| i.key_pressed(*key)))
         {
             self.module = Module::ALL[index];
+        } else if self.ctx.input(|i| i.key_pressed(egui::Key::K)) {
+            self.palette_open = true;
+            self.palette_focus = true;
+            self.palette_query.clear();
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::R)) && !self.ctx.text_edit_focused() {
             match self.module {
                 Module::Monitor => {}
                 Module::Docker => self.docker.refresh(),
-                Module::System => self.system.refresh(),
+                Module::System => {
+                    self.system.refresh();
+                    self.system.refresh_logs();
+                    self.tools.refresh();
+                }
+                Module::GitHub => self.repos.github.refresh(),
                 Module::Repos => self.repos.refresh(),
-                Module::Tools => self.tools.refresh(),
                 Module::History => self.history.reload(),
             }
         }
@@ -209,7 +238,78 @@ impl eframe::App for App {
         self.header_panel(ui);
         self.status_panel(ui);
         self.content_panel(ui);
+        self.palette();
+        self.watch_alerts();
         crate::ui::widgets::click_ripple(&self.ctx);
+    }
+}
+
+impl App {
+    /// Painel Ctrl+K: monta as entradas de cada módulo e aplica a escolhida.
+    fn palette(&mut self) {
+        if !self.palette_open {
+            return;
+        }
+        let mut items: Vec<crate::ui::palette::Item> = Module::ALL
+            .into_iter()
+            .map(|module| crate::ui::palette::Item {
+                label: module.title().to_string(),
+                detail: module.hint().to_string(),
+                action: crate::ui::palette::Action::Module(module),
+            })
+            .collect();
+        for repo in self.repos.entries() {
+            items.push(crate::ui::palette::Item {
+                label: repo.name,
+                detail: repo.path.display().to_string(),
+                action: crate::ui::palette::Action::Repo(repo.path),
+            });
+        }
+        for container in self.docker.entries() {
+            items.push(crate::ui::palette::Item {
+                label: container.name,
+                detail: container.image,
+                action: crate::ui::palette::Action::Container(container.id),
+            });
+        }
+        for (label, key) in self.history.search_items() {
+            items.push(crate::ui::palette::Item {
+                label,
+                detail: "conversa".to_string(),
+                action: crate::ui::palette::Action::Session(key),
+            });
+        }
+
+        let action = crate::ui::palette::show(
+            &self.ctx,
+            &mut self.palette_open,
+            &mut self.palette_query,
+            &items,
+            self.palette_focus,
+        );
+        self.palette_focus = false;
+        match action {
+            Some(crate::ui::palette::Action::Module(module)) => self.module = module,
+            Some(crate::ui::palette::Action::Repo(path)) => {
+                self.module = Module::Repos;
+                self.repos.select_path(&path);
+            }
+            Some(crate::ui::palette::Action::Container(id)) => {
+                self.module = Module::Docker;
+                self.docker.select(&id);
+            }
+            Some(crate::ui::palette::Action::Session(key)) => {
+                self.module = Module::History;
+                self.history.select(&key);
+            }
+            None => {}
+        }
+    }
+
+    fn watch_alerts(&mut self) {
+        if let Some(snap) = self.monitor.snapshot() {
+            self.alerts.check(&snap);
+        }
     }
 }
 
@@ -251,5 +351,22 @@ mod tests {
                 }
             }
         }
+
+        // O painel Ctrl+K também precisa desenhar sem pânico.
+        app.palette_open = true;
+        app.palette_query = "repo".to_string();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.rail_panel(ui);
+            app.content_panel(ui);
+            app.palette();
+        });
+        output.textures_delta.clear();
     }
 }

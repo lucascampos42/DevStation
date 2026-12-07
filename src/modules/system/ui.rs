@@ -4,6 +4,7 @@ use eframe::egui;
 use egui::{Frame, Label, Margin, RichText, Stroke, Ui};
 
 use super::{Kind, System};
+use crate::format::fmt_bytes;
 use crate::theme;
 use crate::ui::modals::confirm;
 use crate::ui::widgets::{pill, section_title};
@@ -44,18 +45,19 @@ impl System {
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if action_button(ui, "Verificar de novo", false).clicked() {
+                    if ui.add(action_button("Verificar de novo", false)).clicked() {
                         self.refresh();
                     }
                     ui.add_space(4.0);
-                    if action_button(ui, "Atualizar pacotes", true)
+                    if ui
+                        .add(action_button("Atualizar pacotes", true))
                         .on_hover_text("Executa pacman -Syu com pkexec")
                         .clicked()
                     {
                         self.ask(Kind::Packages);
                     }
                     ui.add_space(4.0);
-                    if action_button(ui, "Atualizar flatpak", false).clicked() {
+                    if ui.add(action_button("Atualizar flatpak", false)).clicked() {
                         self.ask(Kind::Flatpak);
                     }
                     if let Some(message) = &message {
@@ -145,6 +147,60 @@ impl System {
                         }
                         ui.add_space(18.0);
 
+                        section_title(ui, "Limpeza");
+                        ui.label(
+                            RichText::new(format!(
+                                "cache do pacman · {}{}",
+                                fmt_bytes(info.cache_bytes),
+                                if info.journal_usage.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · {}", info.journal_usage)
+                                }
+                            ))
+                            .font(theme::ui(12.0))
+                            .color(theme::dim()),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    info.cache_bytes > 0,
+                                    action_button("Limpar cache do pacman", true),
+                                )
+                                .clicked()
+                            {
+                                self.ask(Kind::Cache);
+                            }
+                            let orphans = info.orphans.clone();
+                            let label = if orphans.is_empty() {
+                                "Remover órfãos".to_string()
+                            } else {
+                                format!("Remover {} órfãos", orphans.len())
+                            };
+                            if ui
+                                .add_enabled(!orphans.is_empty(), action_button(&label, true))
+                                .on_hover_text(if orphans.is_empty() {
+                                    "Nenhum pacote órfão".to_string()
+                                } else {
+                                    orphans.join(", ")
+                                })
+                                .clicked()
+                            {
+                                self.ask(Kind::Orphans(orphans));
+                            }
+                            if ui
+                                .add_enabled(
+                                    !info.journal_usage.is_empty(),
+                                    action_button("Reduzir journal", true),
+                                )
+                                .clicked()
+                            {
+                                self.ask(Kind::Journal);
+                            }
+                        });
+                        ui.add_space(18.0);
+
                         section_title(ui, "Instalados");
                         ui.label(
                             RichText::new(format!(
@@ -159,29 +215,105 @@ impl System {
     }
 }
 
-fn action_button(ui: &mut Ui, label: &str, danger: bool) -> egui::Response {
+impl System {
+    pub(crate) fn logs_ui(&mut self, ui: &mut Ui) {
+        let state = self
+            .logs
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+
+        Frame::new()
+            .inner_margin(Margin {
+                left: 22,
+                right: 22,
+                top: 14,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(action_button("Atualizar logs", false)).clicked() {
+                        self.refresh_logs();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if state.loading {
+                            pill(ui, "lendo…", theme::dim(), theme::hover());
+                        } else {
+                            pill(
+                                ui,
+                                &format!("{} erros no boot", state.entries.len()),
+                                if state.entries.is_empty() {
+                                    theme::dim()
+                                } else {
+                                    theme::danger()
+                                },
+                                theme::accent_soft(),
+                            );
+                        }
+                    });
+                });
+            });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 22,
+                        right: 22,
+                        top: 0,
+                        bottom: 22,
+                    })
+                    .show(ui, |ui| {
+                        if let Some(error) = &state.error {
+                            ui.label(
+                                RichText::new(error)
+                                    .font(theme::mono(11.5))
+                                    .color(theme::danger()),
+                            );
+                            return;
+                        }
+                        if state.entries.is_empty() {
+                            ui.label(
+                                RichText::new("Nenhum erro do journal neste boot")
+                                    .font(theme::ui(12.0))
+                                    .color(theme::dim()),
+                            );
+                            return;
+                        }
+                        for line in &state.entries {
+                            ui.label(
+                                RichText::new(line)
+                                    .font(theme::mono(10.5))
+                                    .color(theme::dim()),
+                            );
+                        }
+                    });
+            });
+    }
+}
+
+fn action_button(label: &str, danger: bool) -> egui::Button<'static> {
     let color = if danger {
         theme::danger()
     } else {
         theme::text()
     };
-    ui.add(
-        egui::Button::new(RichText::new(label).font(theme::ui(12.5)).color(color))
-            .fill(if danger {
-                theme::danger().gamma_multiply(0.14)
+    egui::Button::new(RichText::new(label).font(theme::ui(12.5)).color(color))
+        .fill(if danger {
+            theme::danger().gamma_multiply(0.14)
+        } else {
+            theme::raised()
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if danger {
+                theme::danger().gamma_multiply(0.5)
             } else {
-                theme::raised()
-            })
-            .stroke(Stroke::new(
-                1.0,
-                if danger {
-                    theme::danger().gamma_multiply(0.5)
-                } else {
-                    theme::hairline()
-                },
-            ))
-            .corner_radius(8)
-            .min_size(egui::vec2(0.0, 26.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                theme::hairline()
+            },
+        ))
+        .corner_radius(8)
+        .min_size(egui::vec2(0.0, 26.0))
 }

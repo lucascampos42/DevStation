@@ -18,7 +18,7 @@ pub(crate) mod ui;
 pub(crate) mod update;
 
 use crate::theme;
-use crate::ui::widgets::{pill, tabs};
+use crate::ui::widgets::pill;
 
 pub(crate) struct History {
     app: app::App,
@@ -35,25 +35,53 @@ impl History {
         self.app.reload();
     }
 
+    pub(crate) fn search_items(&self) -> Vec<(String, String)> {
+        self.app
+            .sessions
+            .iter()
+            .take(80)
+            .map(|session| {
+                (
+                    format!("{} · {}", session.title_or_id(), session.project_name()),
+                    session.key(),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn select(&mut self, key: &str) {
+        self.app.view = app::View::History;
+        self.app.trash = false;
+        self.app.selected = Some(key.to_string());
+    }
+
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
+        self.app.view = app::View::History;
         self.app.refresh_visible();
         self.app.ensure_detail();
         let ctx = ui.ctx().clone();
 
-        let mut view = match self.app.view {
-            app::View::History => 0,
-            app::View::Essentials => 1,
-        };
         egui::Frame::new()
             .inner_margin(Margin {
                 left: 22,
                 right: 22,
                 top: 14,
-                bottom: 12,
+                bottom: 8,
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    tabs(ui, &["Histórico", "Essenciais"], &mut view);
+                    ui.label(
+                        RichText::new("Conversas")
+                            .font(theme::display(16.0))
+                            .color(theme::text()),
+                    );
+                    ui.add_space(8.0);
+                    pill(
+                        ui,
+                        &format!("{}", self.app.sessions.len()),
+                        theme::accent(),
+                        theme::accent_soft(),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new(
@@ -75,29 +103,17 @@ impl History {
                         {
                             self.app.reload();
                         }
-                        if self.app.view == app::View::History {
-                            pill(
-                                ui,
-                                &format!("{} conversas", self.app.sessions.len()),
-                                theme::accent(),
-                                theme::accent_soft(),
+                        if !self.app.status.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(&self.app.status)
+                                    .font(theme::ui(12.0))
+                                    .color(theme::dim()),
                             );
                         }
                     });
                 });
             });
-        let new_view = if view == 1 {
-            app::View::Essentials
-        } else {
-            app::View::History
-        };
-        if new_view != self.app.view {
-            self.app.view = new_view;
-            if new_view == app::View::Essentials {
-                self.app.trash = false;
-            }
-            self.app.status.clear();
-        }
 
         // Atalhos: F5 recarrega, F1 abre a ajuda, Esc limpa a seleção.
         if !self.app.modal_open() {
@@ -147,7 +163,6 @@ impl History {
         }
         self.app.focused = focused;
 
-        self.app.status_panel(ui);
         self.app.list_panel(ui);
         self.app.detail_panel(ui);
         self.app.confirm_modal(&ctx);

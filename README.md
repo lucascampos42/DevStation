@@ -1,25 +1,31 @@
-# DevStation
+<p align="center">
+  <img src="assets/icons/devstation.svg" width="128" alt="logo do DevStation">
+</p>
+
+<h1 align="center">DevStation</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/licen%C3%A7a-MIT-blue" alt="licença MIT">
   <img src="https://img.shields.io/badge/plataforma-Linux-555" alt="plataforma Linux">
 </p>
 
-**Uma janela só para cuidar do ambiente de desenvolvimento no Linux.**
+<p align="center"><b>Uma janela só para cuidar do ambiente de desenvolvimento no Linux.</b></p>
 
-Monitor do sistema, Docker, atualizações e pacotes, repositórios Git, ferramentas
-e histórico de conversas — cada um em um módulo, com a mesma interface.
+Feito para quem programa: acompanhe a máquina enquanto compila, gerencie
+containers, mantenha o sistema e as ferramentas em dia, veja o estado de todos
+os repositórios Git e reencontre conversas com agentes de IA — cada coisa em
+um módulo, com a mesma interface nativa, leve e sem Electron.
 
 ### Módulos
 
 | Módulo | O que mostra |
 |---|---|
-| **Monitor** | CPU (total e por núcleo), memória e swap, GPU, discos com I/O, rede, temperaturas, processos e uptime |
+| **Monitor** | CPU (total e por núcleo), memória e swap, GPU, discos com I/O, rede, temperaturas, processos, portas em escuta e uptime; avisa por notificação quando CPU, temperatura ou disco passam do limite |
 | **Docker** | Containers, imagens e volumes; logs, stats e ações (iniciar, parar, reiniciar, remover, limpar sem uso) |
-| **Sistema** | Atualizações do pacman e do flatpak, contagem de pacotes e atualização com confirmação |
-| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo |
-| **Ferramentas** | Versões instaladas no PATH e serviços systemd com falha, com reinício via `pkexec` |
-| **Histórico** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação e lixeira |
+| **Sistema** | Três abas: **Atualizações** (pacman e flatpak, contagem de pacotes, limpeza de cache, órfãos e journal), **Ferramentas** (versões no PATH e serviços systemd com falha) e **Logs** (erros do journal no boot). Ações privilegiadas usam `pkexec` |
+| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo |
+| **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs e issues abertos e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
+| **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
 
 O monitor amostra o sistema uma vez por segundo numa thread própria. Docker,
 Git, pacotes e ferramentas chamam o CLI em segundo plano: a interface nunca
@@ -30,7 +36,8 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 ### Atalhos
 
-- `Ctrl+1` … `Ctrl+6`: abre Monitor, Docker, Sistema, Repositórios, Ferramentas ou Histórico
+- `Ctrl+1` … `Ctrl+6`: abre Monitor, Repositórios, GitHub, Docker, Histórico de IA ou Sistema
+- `Ctrl+K`: busca global de módulo, repositório, container ou conversa
 - `Ctrl+R`: relê os dados do módulo aberto
 - No Histórico: `F5` recarrega, `F1` abre a ajuda e `Delete` move a conversa para a lixeira
 
@@ -40,7 +47,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 - Rust 1.91+
 - No Arch/CachyOS: `sudo pacman -S base-devel libxkbcommon wayland`
 - Opcionais, detectados em tempo de execução: `docker`, `git`, `flatpak`,
-  `checkupdates` (pacman-contrib), `pkexec`
+  `checkupdates` (pacman-contrib), `pkexec`, `gh` (logado)
 
 ### Rodar
 
@@ -59,6 +66,17 @@ do chathist em `~/.local/share/chathist/settings.json`.
 ```sh
 cargo install --path .
 packaging/linux/install.sh
+```
+
+### Logo
+
+O ícone vive em `assets/icons/devstation.svg`. Para regenerar os PNGs:
+
+```sh
+for s in 16 32 48 64 128 256 512 1024; do
+  rsvg-convert -w $s -h $s assets/icons/devstation.svg \
+    -o assets/icons/hicolor/${s}x${s}/apps/devstation.png
+done
 ```
 
 ### Desenvolvimento

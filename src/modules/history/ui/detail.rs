@@ -9,7 +9,6 @@ use crate::modules::history::app::*;
 use crate::modules::history::export::*;
 use crate::modules::history::model::{self, Message, Role, Session};
 use crate::modules::history::search::*;
-use crate::modules::history::ui::header::logo_texture;
 use crate::modules::history::ui::widgets::*;
 use crate::theme;
 
@@ -305,39 +304,70 @@ pub(crate) fn reopen_row(ui: &mut Ui, session: &Session, status: &mut String) {
         .corner_radius(6)
         .min_size(egui::vec2(0.0, 26.0));
         if ui.add(copy).clicked() {
-            ui.ctx().copy_text(command);
+            ui.ctx().copy_text(command.clone());
             *status = "Comando copiado".to_string();
+        }
+
+        let open = Button::new(
+            RichText::new("Abrir")
+                .font(theme::ui(11.5))
+                .color(theme::accent()),
+        )
+        .fill(theme::accent_soft())
+        .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.4)))
+        .corner_radius(6)
+        .min_size(egui::vec2(0.0, 26.0));
+        if ui
+            .add(open)
+            .on_hover_text("Abre o agente no terminal, na pasta do projeto")
+            .clicked()
+        {
+            match open_in_terminal(session) {
+                Ok(message) => *status = message,
+                Err(err) => {
+                    ui.ctx().copy_text(command.clone());
+                    *status = format!("{err}; comando copiado");
+                }
+            }
         }
     });
 }
 
+fn open_in_terminal(session: &Session) -> Result<String, String> {
+    let Some(argv) = session.reopen_argv() else {
+        return Err("Esta fonte não tem comando de reabertura".to_string());
+    };
+    let project = session.project.trim();
+    let dir = (!project.is_empty() && std::path::Path::new(project).is_dir()).then_some(project);
+    const TERMINALS: [(&str, &[&str]); 7] = [
+        ("xdg-terminal-exec", &[]),
+        ("kgx", &["--"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("alacritty", &["-e"]),
+        ("kitty", &[]),
+        ("xterm", &["-e"]),
+    ];
+    for (program, prefix) in TERMINALS {
+        let mut command = std::process::Command::new(program);
+        command.args(prefix).args(&argv);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(_) => return Ok(format!("Abrindo no terminal ({program})")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("Falha ao abrir {program}: {err}")),
+        }
+    }
+    Err("Nenhum terminal encontrado".to_string())
+}
+
 pub(crate) fn empty_detail(ui: &mut Ui) {
     let center = ui.max_rect().center();
-    if let Some(texture) = logo_texture(ui.ctx()) {
-        let logo =
-            egui::Rect::from_center_size(center - egui::vec2(0.0, 92.0), egui::vec2(96.0, 96.0));
-        egui::Image::new(&texture).paint_at(ui, logo);
-    }
-
-    // Letreiro "Chathist" centralizado, como no banner.
-    let mut job = egui::text::LayoutJob::default();
-    for (part, color) in [("Chat", theme::text()), ("hist", theme::accent())] {
-        job.append(
-            part,
-            0.0,
-            egui::TextFormat {
-                font_id: theme::display(30.0),
-                color,
-                ..Default::default()
-            },
-        );
-    }
-    let galley = ui.painter().layout_job(job);
-    let pos = center + egui::vec2(-galley.size().x / 2.0, -22.0);
-    ui.painter().galley(pos, galley, theme::text());
 
     ui.painter().text(
-        center + egui::vec2(0.0, 40.0),
+        center + egui::vec2(0.0, 0.0),
         egui::Align2::CENTER_CENTER,
         "Escolha uma conversa na lista",
         theme::ui(15.0),

@@ -7,10 +7,28 @@ use egui::{
 
 use super::{Changes, Repo, Repos};
 use crate::theme;
+use crate::ui::modals::confirm;
 use crate::ui::widgets::{pill, section_title};
 
 impl Repos {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(request) = self.confirm.clone() {
+            match confirm(&ctx, &request) {
+                Some(true) => {
+                    self.confirm = None;
+                    if let Some(job) = self.pending.take() {
+                        self.run_compose(job);
+                    }
+                }
+                Some(false) => {
+                    self.confirm = None;
+                    self.pending = None;
+                }
+                None => {}
+            }
+        }
+
         let mut refresh = false;
         let mut reopen = false;
 
@@ -115,13 +133,24 @@ impl Repos {
                                 bottom: 12,
                             })
                             .show(ui, |ui| {
-                                for repo in &scan.repos {
+                                let mut toggle = None;
+                                for repo in favorites_first(&scan.repos, &self.favorites, |r| {
+                                    r.path.display().to_string()
+                                }) {
+                                    let key = repo.path.display().to_string();
                                     let selected =
                                         self.selected.as_deref() == Some(repo.path.as_path());
-                                    if row(ui, repo, selected).clicked() {
+                                    let fav = self.favorites.contains(&key);
+                                    let (response, star_clicked) = row(ui, repo, selected, fav);
+                                    if star_clicked {
+                                        toggle = Some(key);
+                                    } else if response.clicked() {
                                         self.select(repo);
                                     }
                                     ui.add_space(2.0);
+                                }
+                                if let Some(key) = toggle {
+                                    toggle_favorite(&mut self.favorites, key);
                                 }
                                 if scan.repos.is_empty() && !scan.loading {
                                     ui.add_space(20.0);
@@ -148,7 +177,7 @@ impl Repos {
                         bottom: 20,
                     })
                     .show(ui, |ui| match changes {
-                        Some(changes) => detail(ui, &changes),
+                        Some(changes) => self.detail(ui, &changes),
                         None => {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(80.0);
@@ -172,115 +201,155 @@ impl Repos {
     }
 }
 
-fn detail(ui: &mut Ui, changes: &Changes) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(changes.path.rsplit('/').next().unwrap_or(&changes.path))
-                .font(theme::display(21.0))
-                .color(theme::text()),
-        );
-        ui.add_space(8.0);
-        pill(
-            ui,
-            &format!("{} alteração(ões)", changes.files.len()),
-            if changes.files.is_empty() {
-                theme::dim()
-            } else {
-                theme::accent()
-            },
-            theme::accent_soft(),
-        );
-    });
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(&changes.path)
-            .font(theme::mono(11.0))
-            .color(theme::faint()),
-    );
-    if let Some(error) = &changes.error {
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(error)
-                .font(theme::mono(11.5))
-                .color(theme::danger()),
-        );
-    }
-    ui.add_space(16.0);
-
-    if !changes.branches.is_empty() {
-        section_title(ui, "Branches");
-        ui.horizontal_wrapped(|ui| {
-            for branch in changes.branches.iter().take(30) {
-                ui.label(
-                    RichText::new(branch)
-                        .font(theme::mono(11.0))
-                        .color(theme::dim()),
-                );
-                ui.add_space(10.0);
-            }
+impl Repos {
+    fn detail(&mut self, ui: &mut Ui, changes: &Changes) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(changes.path.rsplit('/').next().unwrap_or(&changes.path))
+                    .font(theme::display(21.0))
+                    .color(theme::text()),
+            );
+            ui.add_space(8.0);
+            pill(
+                ui,
+                &format!("{} alteração(ões)", changes.files.len()),
+                if changes.files.is_empty() {
+                    theme::dim()
+                } else {
+                    theme::accent()
+                },
+                theme::accent_soft(),
+            );
         });
-        ui.add_space(14.0);
-    }
-
-    section_title(ui, "Alterações");
-    if changes.files.is_empty() {
+        ui.add_space(4.0);
         ui.label(
-            RichText::new("Árvore limpa")
-                .font(theme::ui(12.0))
-                .color(theme::dim()),
+            RichText::new(&changes.path)
+                .font(theme::mono(11.0))
+                .color(theme::faint()),
         );
-    } else {
-        egui::ScrollArea::vertical()
-            .max_height(180.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (code, file) in changes.files.iter().take(80) {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [28.0, 16.0],
-                            Label::new(
-                                RichText::new(code)
-                                    .font(theme::mono(10.5))
-                                    .color(code_color(code)),
-                            ),
-                        );
-                        ui.add(
-                            Label::new(
-                                RichText::new(file)
-                                    .font(theme::mono(11.0))
-                                    .color(theme::text()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    ui.add_space(2.0);
+        if let Some(error) = &changes.error {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(error)
+                    .font(theme::mono(11.5))
+                    .color(theme::danger()),
+            );
+        }
+        ui.add_space(14.0);
+
+        if let Some(file) = &changes.compose {
+            ui.horizontal(|ui| {
+                pill(ui, "Docker Compose", theme::accent(), theme::accent_soft());
+                ui.label(
+                    RichText::new(file)
+                        .font(theme::mono(11.0))
+                        .color(theme::faint()),
+                );
+                ui.add_space(6.0);
+                if ui
+                    .add(button("Subir", false))
+                    .on_hover_text("docker compose up -d")
+                    .clicked()
+                {
+                    self.ask_compose(&changes.dir, file, false);
+                }
+                if ui
+                    .add(button("Derrubar", true))
+                    .on_hover_text("docker compose down (pede confirmação)")
+                    .clicked()
+                {
+                    self.ask_compose(&changes.dir, file, true);
+                }
+                if let Some(message) = self.message.lock().ok().and_then(|guard| guard.clone()) {
+                    ui.add_space(8.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(message)
+                                .font(theme::mono(11.0))
+                                .color(theme::dim()),
+                        )
+                        .truncate(),
+                    );
                 }
             });
-    }
-    ui.add_space(16.0);
+            ui.add_space(14.0);
+        }
 
-    section_title(ui, "Últimos commits");
-    for (meta, subject) in &changes.commits {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [170.0, 16.0],
-                Label::new(
-                    RichText::new(meta)
-                        .font(theme::mono(10.5))
-                        .color(theme::faint()),
-                )
-                .truncate(),
+        if !changes.branches.is_empty() {
+            section_title(ui, "Branches");
+            ui.horizontal_wrapped(|ui| {
+                for branch in changes.branches.iter().take(30) {
+                    ui.label(
+                        RichText::new(branch)
+                            .font(theme::mono(11.0))
+                            .color(theme::dim()),
+                    );
+                    ui.add_space(10.0);
+                }
+            });
+            ui.add_space(14.0);
+        }
+
+        section_title(ui, "Alterações");
+        if changes.files.is_empty() {
+            ui.label(
+                RichText::new("Árvore limpa")
+                    .font(theme::ui(12.0))
+                    .color(theme::dim()),
             );
-            ui.add(
-                Label::new(
-                    RichText::new(subject)
-                        .font(theme::ui(12.0))
-                        .color(theme::dim()),
-                )
-                .truncate(),
-            );
-        });
-        ui.add_space(3.0);
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (code, file) in changes.files.iter().take(80) {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [28.0, 16.0],
+                                Label::new(
+                                    RichText::new(code)
+                                        .font(theme::mono(10.5))
+                                        .color(code_color(code)),
+                                ),
+                            );
+                            ui.add(
+                                Label::new(
+                                    RichText::new(file)
+                                        .font(theme::mono(11.0))
+                                        .color(theme::text()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        ui.add_space(2.0);
+                    }
+                });
+        }
+        ui.add_space(16.0);
+
+        section_title(ui, "Últimos commits");
+        for (meta, subject) in &changes.commits {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [170.0, 16.0],
+                    Label::new(
+                        RichText::new(meta)
+                            .font(theme::mono(10.5))
+                            .color(theme::faint()),
+                    )
+                    .truncate(),
+                );
+                ui.add(
+                    Label::new(
+                        RichText::new(subject)
+                            .font(theme::ui(12.0))
+                            .color(theme::dim()),
+                    )
+                    .truncate(),
+                );
+            });
+            ui.add_space(3.0);
+        }
     }
 }
 
@@ -306,7 +375,57 @@ fn button(label: &str, danger: bool) -> egui::Button<'static> {
         .min_size(Vec2::new(0.0, 26.0))
 }
 
-fn row(ui: &mut Ui, repo: &Repo, selected: bool) -> Response {
+/// Favoritos primeiro, mantendo a ordem original dentro de cada grupo.
+pub(super) fn favorites_first<'a, T>(
+    items: &'a [T],
+    favorites: &[String],
+    key: impl Fn(&T) -> String,
+) -> Vec<&'a T> {
+    let mut sorted: Vec<&T> = items.iter().collect();
+    sorted.sort_by_key(|item| !favorites.contains(&key(item)));
+    sorted
+}
+
+pub(super) fn toggle_favorite(favorites: &mut Vec<String>, key: String) {
+    if let Some(i) = favorites.iter().position(|f| *f == key) {
+        favorites.remove(i);
+    } else {
+        favorites.push(key);
+    }
+}
+
+/// Estrela clicável na borda direita da linha; devolve true se foi clicada.
+pub(super) fn star(ui: &mut Ui, row: egui::Rect, id: egui::Id, on: bool) -> bool {
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(row.right() - 16.0, row.center().y),
+        Vec2::splat(22.0),
+    );
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if on {
+            "Remover dos favoritos"
+        } else {
+            "Favoritar (fixa no topo)"
+        });
+    let color = if on {
+        theme::accent()
+    } else if response.hovered() {
+        theme::dim()
+    } else {
+        theme::hairline()
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if on { "★" } else { "☆" },
+        theme::ui(15.0),
+        color,
+    );
+    response.clicked()
+}
+
+fn row(ui: &mut Ui, repo: &Repo, selected: bool, favorite: bool) -> (Response, bool) {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -330,7 +449,11 @@ fn row(ui: &mut Ui, repo: &Repo, selected: bool) -> Response {
         theme::ui(13.0),
         theme::text(),
     );
-    let subtitle = format!("{} · {}", repo.branch, elide(&repo.last, 36));
+    let mut subtitle = format!("{} · {}", repo.branch, elide(&repo.last, 36));
+    if let Some(compose) = &repo.compose {
+        subtitle.push_str(" · ");
+        subtitle.push_str(compose);
+    }
     ui.painter().text(
         egui::pos2(rect.left() + 28.0, rect.bottom() - 20.0),
         egui::Align2::LEFT_TOP,
@@ -347,13 +470,14 @@ fn row(ui: &mut Ui, repo: &Repo, selected: bool) -> Response {
         right.push_str(&format!(" ↑{} ↓{}", repo.ahead, repo.behind));
     }
     ui.painter().text(
-        egui::pos2(rect.right() - 10.0, rect.center().y),
+        egui::pos2(rect.right() - 34.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         right,
         theme::mono(10.5),
         theme::dim(),
     );
-    response
+    let star_clicked = star(ui, rect, response.id.with("star"), favorite);
+    (response, star_clicked)
 }
 
 fn elide(text: &str, max: usize) -> String {

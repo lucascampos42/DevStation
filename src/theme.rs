@@ -7,17 +7,17 @@ use egui::{
 };
 
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(0x0f, 0x11, 0x15),
-    panel: Color32::from_rgb(0x0b, 0x0d, 0x10),
-    raised: Color32::from_rgb(0x17, 0x1a, 0x21),
-    hover: Color32::from_rgb(0x1e, 0x22, 0x2b),
-    hairline: Color32::from_rgb(0x22, 0x27, 0x30),
+    bg: Color32::from_rgb(0x0c, 0x0d, 0x12),
+    panel: Color32::from_rgb(0x09, 0x0a, 0x0e),
+    raised: Color32::from_rgb(0x14, 0x16, 0x1d),
+    hover: Color32::from_rgb(0x1d, 0x20, 0x2a),
+    hairline: Color32::from_rgb(0x23, 0x26, 0x31),
     text: Color32::from_rgb(0xec, 0xee, 0xf2),
     dim: Color32::from_rgb(0x9c, 0xa3, 0xaf),
     // ≥ 5:1 sobre `panel` e `bg`: o texto pequeno precisa passar no AA.
     faint: Color32::from_rgb(0x82, 0x8a, 0x98),
-    accent: Color32::from_rgb(0x8b, 0x8f, 0xfb),
-    accent_soft: Color32::from_rgba_premultiplied(0x19, 0x1a, 0x2d, 0x2e),
+    accent: Color32::from_rgb(0x7c, 0x9c, 0xff),
+    accent_soft: Color32::from_rgba_premultiplied(0x16, 0x1c, 0x2e, 0x2e),
     danger: Color32::from_rgb(0xf0, 0x71, 0x6a),
 };
 
@@ -30,8 +30,8 @@ const LIGHT: Palette = Palette {
     text: Color32::from_rgb(0x19, 0x1b, 0x22),
     dim: Color32::from_rgb(0x4e, 0x55, 0x61),
     faint: Color32::from_rgb(0x5f, 0x66, 0x73),
-    accent: Color32::from_rgb(0x5a, 0x5e, 0xd6),
-    accent_soft: Color32::from_rgba_premultiplied(0x09, 0x09, 0x16, 0x1a),
+    accent: Color32::from_rgb(0x3d, 0x63, 0xdd),
+    accent_soft: Color32::from_rgba_premultiplied(0x06, 0x0a, 0x16, 0x1a),
     danger: Color32::from_rgb(0xc1, 0x40, 0x3a),
 };
 
@@ -220,10 +220,10 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(11.0, 6.0);
-        style.spacing.interact_size.y = 26.0;
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        style.spacing.interact_size.y = 28.0;
         style.spacing.scroll = ScrollStyle::thin();
-        style.animation_time = 0.12;
+        style.animation_time = 0.15;
 
         let mut visuals = if light {
             Visuals::light()
@@ -235,7 +235,7 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         visuals.window_fill = raised();
         visuals.window_stroke = Stroke::new(1.0, hairline());
-        visuals.window_corner_radius = 14.into();
+        visuals.window_corner_radius = 16.into();
         let shadow_alpha = if light { 40 } else { 110 };
         visuals.window_shadow = egui::Shadow {
             offset: [0, 10],
@@ -249,7 +249,7 @@ pub fn apply_palette(ctx: &Context, light: bool) {
             spread: 0,
             color: Color32::from_black_alpha(shadow_alpha / 2),
         };
-        visuals.menu_corner_radius = 10.into();
+        visuals.menu_corner_radius = 12.into();
         visuals.extreme_bg_color = panel();
         visuals.faint_bg_color = raised();
         visuals.hyperlink_color = accent();
@@ -266,27 +266,27 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         widgets.noninteractive.weak_bg_fill = panel();
         widgets.noninteractive.bg_stroke = Stroke::new(1.0, hairline());
         widgets.noninteractive.fg_stroke = Stroke::new(1.0, dim());
-        widgets.noninteractive.corner_radius = 9.into();
+        widgets.noninteractive.corner_radius = 10.into();
 
         widgets.inactive.bg_fill = raised();
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = Stroke::NONE;
         widgets.inactive.fg_stroke = Stroke::new(1.0, text());
-        widgets.inactive.corner_radius = 9.into();
+        widgets.inactive.corner_radius = 10.into();
 
         for widget in [&mut widgets.hovered, &mut widgets.active] {
             widget.bg_fill = hover();
             widget.weak_bg_fill = hover();
             widget.bg_stroke = Stroke::new(1.0, hairline());
             widget.fg_stroke = Stroke::new(1.0, text());
-            widget.corner_radius = 9.into();
+            widget.corner_radius = 10.into();
         }
 
         widgets.open.bg_fill = hover();
         widgets.open.weak_bg_fill = hover();
         widgets.open.bg_stroke = Stroke::new(1.0, hairline());
         widgets.open.fg_stroke = Stroke::new(1.0, text());
-        widgets.open.corner_radius = 9.into();
+        widgets.open.corner_radius = 10.into();
 
         style.visuals = visuals;
     });

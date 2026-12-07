@@ -29,6 +29,14 @@ pub(crate) fn run_combined(program: &str, args: &[&str]) -> anyhow::Result<Strin
     Ok(text)
 }
 
+/// Aviso na área de notificação do desktop; some sem `notify-send`.
+pub(crate) fn notify(title: &str, body: String) {
+    let title = title.to_string();
+    std::thread::spawn(move || {
+        let _ = run("notify-send", &["--app-name", "DevStation", &title, &body]);
+    });
+}
+
 pub(crate) fn failure(out: &Output) -> anyhow::Error {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();

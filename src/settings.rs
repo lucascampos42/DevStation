@@ -17,6 +17,37 @@ pub struct Settings {
     pub repos_root: String,
     /// Rail da esquerda mostrando os nomes dos módulos.
     pub rail_expanded: bool,
+    /// Organizações do GitHub mostradas no seletor da aba GitHub.
+    pub github_orgs: Vec<String>,
+    /// Avisos do sistema para PRs e issues novos nos projetos observados.
+    pub github_watch: WatchConfig,
+    /// Favoritos fixados no topo: caminhos locais e `dono/nome` do GitHub.
+    pub repo_favorites: Vec<String>,
+    pub github_favorites: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchConfig {
+    pub enabled: bool,
+    pub prs: bool,
+    pub issues: bool,
+    /// Intervalo entre verificações, em minutos.
+    pub minutes: u32,
+    /// Projetos observados, como `dono/nome`.
+    pub repos: Vec<String>,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            prs: true,
+            issues: true,
+            minutes: 5,
+            repos: Vec::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -27,6 +58,10 @@ impl Default for Settings {
             module: "monitor".to_string(),
             repos_root: "~/development".to_string(),
             rail_expanded: true,
+            github_orgs: Vec::new(),
+            github_watch: WatchConfig::default(),
+            repo_favorites: Vec::new(),
+            github_favorites: Vec::new(),
         }
     }
 }
@@ -74,6 +109,10 @@ mod tests {
             module: "docker".to_string(),
             repos_root: "~/dev".to_string(),
             rail_expanded: false,
+            github_orgs: vec!["acme".to_string()],
+            github_watch: super::WatchConfig::default(),
+            repo_favorites: vec!["/tmp/a".to_string()],
+            github_favorites: Vec::new(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

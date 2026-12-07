@@ -35,6 +35,17 @@ impl App {
                     }
                     ui.add_space(12.0);
                     for (index, module) in Module::ALL.into_iter().enumerate() {
+                        // Separa operação (monitor, repos, docker) de histórico e manutenção.
+                        if index == 4 {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(inner * 0.55, 1.0), Sense::hover());
+                            ui.painter().hline(
+                                rect.x_range(),
+                                rect.center().y,
+                                Stroke::new(1.0, theme::hairline()),
+                            );
+                            ui.add_space(10.0);
+                        }
                         if module_button(
                             ui,
                             module,
@@ -158,11 +169,41 @@ impl App {
             .show(ui, |ui| match self.module {
                 Module::Monitor => self.monitor.ui(ui),
                 Module::Docker => self.docker.ui(ui),
+                Module::System => {
+                    system_page(ui, &mut self.system, &mut self.tools, &mut self.system_tab);
+                }
                 Module::Repos => self.repos.ui(ui),
-                Module::Tools => self.tools.ui(ui),
-                Module::System => self.system.ui(ui),
+                Module::GitHub => self.repos.github.ui(ui),
                 Module::History => self.history.ui(ui),
             });
+    }
+}
+
+fn system_page(
+    ui: &mut Ui,
+    system: &mut crate::modules::system::System,
+    tools: &mut crate::modules::tools::Tools,
+    tab: &mut usize,
+) {
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 22,
+            right: 22,
+            top: 14,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            crate::ui::widgets::tabs(ui, &["Atualizações", "Ferramentas", "Logs"], tab);
+        });
+    match *tab {
+        1 => tools.ui(ui),
+        2 => system.logs_ui(ui),
+        _ => {
+            if *tab != 0 {
+                *tab = 0;
+            }
+            system.ui(ui);
+        }
     }
 }
 
@@ -378,25 +419,31 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
                 painter.circle(p, 2.2, theme::bg(), stroke);
             }
         }
-        Module::Tools => {
-            // Terminal: ">_".
-            let rect = egui::Rect::from_center_size(c, egui::vec2(16.0, 12.5));
-            painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Middle);
+        Module::GitHub => {
+            // Pull request: dois commits e uma seta voltando para a base.
+            let a = egui::pos2(c.x - 5.0, c.y - 6.0);
+            let b = egui::pos2(c.x - 5.0, c.y + 6.0);
+            let d = egui::pos2(c.x + 5.0, c.y + 6.0);
+            painter.line_segment([a, b], stroke);
             painter.add(egui::Shape::line(
                 vec![
-                    egui::pos2(c.x - 5.0, c.y - 2.5),
-                    egui::pos2(c.x - 2.0, c.y),
-                    egui::pos2(c.x - 5.0, c.y + 2.5),
+                    d,
+                    egui::pos2(c.x + 5.0, c.y - 3.0),
+                    egui::pos2(c.x + 1.0, c.y - 3.0),
                 ],
                 stroke,
             ));
-            painter.line_segment(
-                [
-                    egui::pos2(c.x + 0.5, c.y + 2.5),
-                    egui::pos2(c.x + 4.5, c.y + 2.5),
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(c.x + 3.0, c.y - 5.5),
+                    egui::pos2(c.x + 0.5, c.y - 3.0),
+                    egui::pos2(c.x + 3.0, c.y - 0.5),
                 ],
                 stroke,
-            );
+            ));
+            for p in [a, b, d] {
+                painter.circle(p, 2.2, theme::bg(), stroke);
+            }
         }
         Module::History => {
             // Relógio: histórico.

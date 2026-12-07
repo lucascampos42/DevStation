@@ -146,6 +146,14 @@ impl Docker {
         }
     }
 
+    pub(crate) fn entries(&self) -> Vec<Container> {
+        self.lists
+            .lock()
+            .ok()
+            .map(|guard| guard.containers.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn action_message(&self) -> Option<String> {
         self.action.lock().ok().and_then(|guard| guard.clone())
     }

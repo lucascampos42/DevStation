@@ -6,9 +6,11 @@ use std::time::Duration;
 use eframe::egui;
 use sysinfo::{Components, Disks, Gpus, Networks, ProcessesToUpdate, System};
 
-use super::{CpuInfo, DiskInfo, GpuInfo, ProcInfo, Snapshot};
+use super::{CpuInfo, DiskInfo, GpuInfo, PortInfo, ProcInfo, Snapshot};
 
 const INTERVAL: Duration = Duration::from_secs(1);
+/// `ss` custa mais caro que o resto; portas bastam a cada 5 amostras.
+const PORTS_EVERY: u64 = 5;
 
 pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
     std::thread::spawn(move || {
@@ -34,6 +36,7 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
         let mut disks = Disks::new_with_refreshed_list().ok();
         let mut comps = Components::new_with_refreshed_list().ok();
         let mut gpus = Gpus::new_with_refreshed_list().ok();
+        let mut ports = Vec::new();
         let mut seq = 0u64;
 
         loop {
@@ -54,6 +57,9 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
             }
 
             seq += 1;
+            if seq == 1 || seq.is_multiple_of(PORTS_EVERY) {
+                ports = read_ports();
+            }
             publish(
                 &slot,
                 collect(
@@ -63,6 +69,7 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
                     disks.as_ref(),
                     comps.as_ref(),
                     gpus.as_ref(),
+                    &ports,
                 ),
             );
             ctx.request_repaint();
@@ -84,6 +91,7 @@ fn collect(
     disks: Option<&Disks>,
     comps: Option<&Components>,
     gpus: Option<&Gpus>,
+    ports: &[PortInfo],
 ) -> Snapshot {
     let cores: Vec<CpuInfo> = sys
         .cpus()
@@ -178,7 +186,7 @@ fn collect(
         })
         .collect();
     procs.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-    procs.truncate(8);
+    procs.truncate(60);
 
     Snapshot {
         seq,
@@ -197,6 +205,7 @@ fn collect(
         tx_total,
         temps,
         procs,
+        ports: ports.to_vec(),
         uptime: System::uptime().unwrap_or_default(),
         load: System::load_average()
             .map(|load| (load.one, load.five, load.fifteen))
@@ -204,9 +213,85 @@ fn collect(
     }
 }
 
+fn read_ports() -> Vec<PortInfo> {
+    let Ok(out) = crate::proc::output("ss", &["-tulpnH"]) else {
+        return Vec::new();
+    };
+    let mut ports: Vec<PortInfo> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(parse_ss_line)
+        .collect();
+    ports.sort_by(|a, b| (a.port, &a.proto).cmp(&(b.port, &b.proto)));
+    // IPv4 e IPv6 do mesmo socket aparecem duas vezes; uma linha basta.
+    ports.dedup_by(|a, b| a.port == b.port && a.proto == b.proto && a.pid == b.pid);
+    ports
+}
+
+fn parse_ss_line(line: &str) -> Option<PortInfo> {
+    let mut fields = line.split_whitespace();
+    let proto = fields.next()?.to_string();
+    let _state = fields.next()?;
+    let _recv = fields.next()?;
+    let _send = fields.next()?;
+    let local = fields.next()?;
+    let (address, port) = local.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    let (process, pid) = parse_ss_process(line);
+    Some(PortInfo {
+        proto,
+        port,
+        address: address.to_string(),
+        process,
+        pid,
+    })
+}
+
+/// `users:(("sshd",pid=812,fd=3))` -> ("sshd", 812)
+fn parse_ss_process(line: &str) -> (String, u32) {
+    let Some(start) = line.find("((\"") else {
+        return (String::new(), 0);
+    };
+    let rest = &line[start + 3..];
+    let (name, tail) = rest.split_once('"').unwrap_or((rest, ""));
+    let pid = tail
+        .split("pid=")
+        .nth(1)
+        .and_then(|value| {
+            value
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|digits| digits.parse().ok())
+        })
+        .unwrap_or(0);
+    (name.to_string(), pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_ss_lines() {
+        let tcp = "tcp LISTEN 0 4096 127.0.0.1:631 0.0.0.0:* users:((\"cupsd\",pid=1234,fd=8))";
+        let port = parse_ss_line(tcp).unwrap();
+        assert_eq!(port.proto, "tcp");
+        assert_eq!(port.port, 631);
+        assert_eq!(port.address, "127.0.0.1");
+        assert_eq!(port.process, "cupsd");
+        assert_eq!(port.pid, 1234);
+
+        let ipv6 = "udp UNCONN 0 0 [::]:5353 [::]:* users:((\"avahi-daemon\",pid=77,fd=12))";
+        let port = parse_ss_line(ipv6).unwrap();
+        assert_eq!(port.port, 5353);
+        assert_eq!(port.address, "[::]");
+        assert_eq!(port.process, "avahi-daemon");
+
+        let orphan = "tcp LISTEN 0 511 *:8080 *:*";
+        let port = parse_ss_line(orphan).unwrap();
+        assert_eq!(port.port, 8080);
+        assert_eq!(port.process, "");
+        assert_eq!(port.pid, 0);
+    }
 
     #[test]
     fn collects_real_system_data() {
@@ -215,7 +300,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         sys.refresh_cpu_all();
         let disks = Disks::new_with_refreshed_list().ok();
-        let snap = collect(1, &sys, None, disks.as_ref(), None, None);
+        let snap = collect(1, &sys, None, disks.as_ref(), None, None, &[]);
         assert_eq!(snap.seq, 1);
         assert!(!snap.cores.is_empty());
         assert!(snap.mem_total > 0);

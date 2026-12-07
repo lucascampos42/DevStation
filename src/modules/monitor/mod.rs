@@ -35,6 +35,15 @@ pub(crate) struct DiskInfo {
     pub(crate) write_bps: u64,
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct PortInfo {
+    pub(crate) proto: String,
+    pub(crate) port: u16,
+    pub(crate) address: String,
+    pub(crate) process: String,
+    pub(crate) pid: u32,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ProcInfo {
     pub(crate) pid: u32,
@@ -63,6 +72,7 @@ pub(crate) struct Snapshot {
     pub(crate) tx_total: u64,
     pub(crate) temps: Vec<(String, f32)>,
     pub(crate) procs: Vec<ProcInfo>,
+    pub(crate) ports: Vec<PortInfo>,
     pub(crate) uptime: u64,
     pub(crate) load: (f64, f64, f64),
 }
@@ -74,6 +84,13 @@ pub(crate) struct Monitor {
     pub(crate) mem_hist: VecDeque<f32>,
     pub(crate) rx_hist: VecDeque<f32>,
     pub(crate) tx_hist: VecDeque<f32>,
+    pub(crate) gpu_selected: usize,
+    pub(crate) show_cores: bool,
+    pub(crate) show_procs: bool,
+    pub(crate) show_ports: bool,
+    /// PID aguardando o segundo clique de "Encerrar".
+    pub(crate) confirm_kill: Option<u32>,
+    pub(crate) kill_msg: Option<String>,
 }
 
 impl Monitor {
@@ -87,6 +104,12 @@ impl Monitor {
             mem_hist: VecDeque::with_capacity(HISTORY),
             rx_hist: VecDeque::with_capacity(HISTORY),
             tx_hist: VecDeque::with_capacity(HISTORY),
+            gpu_selected: 0,
+            show_cores: false,
+            show_procs: false,
+            show_ports: false,
+            confirm_kill: None,
+            kill_msg: None,
         }
     }
 
@@ -96,6 +119,10 @@ impl Monitor {
             .ok()
             .and_then(|guard| guard.as_ref().map(|snap| snap.cores.len()))
             .unwrap_or(0)
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<Snapshot> {
+        self.slot.lock().ok()?.clone()
     }
 
     /// Resumo de uma linha para a barra de status.
