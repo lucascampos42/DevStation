@@ -54,15 +54,34 @@ fn install_files() -> std::io::Result<PathBuf> {
     // Atalho gerado aqui leva a marca MARK e acompanha o binário atual; um
     // instalado pelo install.sh (sem a marca) nunca é tocado.
     let desktop = data.join("applications/devstation.desktop");
-    let ours = std::fs::read_to_string(&desktop).map_or(true, |text| text.contains(MARK));
+    let old = std::fs::read_to_string(&desktop).ok();
+    let ours = old.as_ref().is_none_or(|text| text.contains(MARK));
     if ours {
         let exe = std::env::current_exe()?;
-        let text = DESKTOP.replace("Exec=devstation", &format!("Exec=\"{}\"", exe.display()))
-            + MARK
-            + "\n";
-        write_if_changed(&desktop, text.as_bytes())?;
+        write_if_changed(&desktop, shortcut(&exe, old.as_deref()).as_bytes())?;
     }
     main.ok_or_else(|| std::io::Error::other("sem ícone"))
+}
+
+/// Atalho apontando para `exe`. Mantém a placa escolhida na aba GPU
+/// (`env DRI_PRIME=...`), que de outro jeito sumiria a cada abertura.
+fn shortcut(exe: &std::path::Path, old: Option<&str>) -> String {
+    let prime = old
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Exec=env DRI_PRIME="))
+        })
+        .and_then(|rest| rest.split_whitespace().next())
+        .map_or_else(String::new, |value| format!("env DRI_PRIME={value} "));
+    let mut text = DESKTOP.replace(
+        "Exec=devstation",
+        &format!("Exec={prime}\"{}\"", exe.display()),
+    ) + MARK
+        + "\n";
+    if !prime.is_empty() {
+        text.push_str("X-DevStation-Gpu=true\n");
+    }
+    text
 }
 
 fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -73,4 +92,22 @@ fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(path, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_chosen_gpu_when_rewriting() {
+        let exe = std::path::Path::new("/opt/ds/devstation");
+        let plain = shortcut(exe, None);
+        assert!(plain.contains("Exec=\"/opt/ds/devstation\""));
+        let pinned = shortcut(
+            exe,
+            Some("[Desktop Entry]\nExec=env DRI_PRIME=pci-0000_26_00_0 \"/old/devstation\"\n"),
+        );
+        assert!(pinned.contains("Exec=env DRI_PRIME=pci-0000_26_00_0 \"/opt/ds/devstation\""));
+        assert!(!pinned.contains("/old/"));
+    }
 }
