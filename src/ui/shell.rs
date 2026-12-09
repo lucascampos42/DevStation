@@ -110,12 +110,6 @@ impl App {
                             .font(theme::display(19.0))
                             .color(theme::text()),
                     );
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(self.module.hint())
-                            .font(theme::ui(12.5))
-                            .color(theme::faint()),
-                    );
                     left_end = ui.next_widget_position().x;
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
