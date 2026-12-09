@@ -769,12 +769,9 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
         }
         // Duas placas cabem juntas no mesmo card; com mais, segue o seletor.
         if count == 2 {
-            head(ui, "GPU", Some("2 placas"));
-            ui.add_space(4.0);
+            head(ui, "GPU", None);
             gpu_compact(ui, &snap.gpus[0]);
-            ui.add_space(8.0);
             ui.separator();
-            ui.add_space(4.0);
             gpu_compact(ui, &snap.gpus[1]);
             return;
         }
@@ -881,13 +878,7 @@ fn gpu_compact(ui: &mut Ui, gpu: &super::GpuInfo) {
             None => mid(ui, "N/A", theme::faint()),
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(hotspot) = gpu.hotspot {
-                ui.label(
-                    RichText::new(format!("hotspot {hotspot:.0} °C"))
-                        .font(theme::mono(11.0))
-                        .color(temp_color(hotspot)),
-                );
-            }
+            // Sem hotspot aqui: com duas placas a linha não cabe; o card de uma mostra.
             if let Some(watts) = gpu.watts {
                 ui.label(
                     RichText::new(format!("{watts:.0} W"))
@@ -915,7 +906,6 @@ fn gpu_compact(ui: &mut Ui, gpu: &super::GpuInfo) {
     if let Some(usage) = gpu.usage {
         bar(ui, usage / 100.0);
     }
-    ui.add_space(6.0);
     match (gpu.used_memory, gpu.total_memory) {
         (Some(used), Some(total)) => {
             let used_pct = pct(used, total);
@@ -925,7 +915,6 @@ fn gpu_compact(ui: &mut Ui, gpu: &super::GpuInfo) {
                     small(ui, &format!("{} / {}", fmt_bytes(used), fmt_bytes(total)));
                 });
             });
-            ui.add_space(4.0);
             bar(ui, used_pct / 100.0);
         }
         _ => small(ui, "VRAM indisponível"),
@@ -1440,7 +1429,7 @@ fn fmt_uptime(seconds: u64) -> String {
 mod tests {
     use super::*;
 
-    /// Duas placas no card de GPU cabem na altura fixa da linha, sem cortar.
+    /// Duas placas no card de GPU cabem na altura e na largura do card, sem cortar.
     #[test]
     fn two_gpus_fit_the_card() {
         let ctx = egui::Context::default();
@@ -1454,26 +1443,26 @@ mod tests {
             hotspot: Some(78.0),
             watts: Some(140.0),
         };
-        let mut height = 0.0;
+        // 170 pt: largura útil do card na janela mínima (900 pt).
+        let (mut height, mut width) = (0.0, 0.0);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let rect = ui
                 .vertical(|ui| {
-                    ui.set_width(260.0);
-                    head(ui, "GPU", Some("2 placas"));
-                    ui.add_space(4.0);
+                    ui.set_width(170.0);
+                    head(ui, "GPU", None);
                     gpu_compact(ui, &gpu);
-                    ui.add_space(8.0);
                     ui.separator();
-                    ui.add_space(4.0);
                     gpu_compact(ui, &gpu);
                 })
                 .response
                 .rect;
             height = rect.height();
+            width = rect.width();
         });
         output.textures_delta.clear();
         // Área útil do card: ROW_H menos a moldura que `card` desconta.
         assert!(height <= ROW_H - 34.0, "conteúdo com {height} pt não cabe");
+        assert!(width <= 170.0, "linha com {width} pt estoura a largura");
     }
 
     #[test]
