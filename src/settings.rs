@@ -38,6 +38,8 @@ pub struct Settings {
     pub vm_backup_dir: String,
     /// Usa a barra de título do sistema em vez da barra própria do app.
     pub system_titlebar: bool,
+    /// Ao fechar a janela: `ask`, `minimize` ou `quit`.
+    pub close_action: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ impl Default for Settings {
             update_notified: String::new(),
             vm_backup_dir: "~/VMs/backup".to_string(),
             system_titlebar: false,
+            close_action: "ask".to_string(),
         }
     }
 }
@@ -144,6 +147,7 @@ mod tests {
             update_notified: "0.2.0".to_string(),
             vm_backup_dir: "/tmp/vms".to_string(),
             system_titlebar: true,
+            close_action: "minimize".to_string(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
@@ -154,5 +158,6 @@ mod tests {
         assert_eq!(partial.repos_root, "~/development");
         assert!(partial.rail_expanded);
         assert_eq!(partial.window, None);
+        assert_eq!(partial.close_action, "ask");
     }
 }

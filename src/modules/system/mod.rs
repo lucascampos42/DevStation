@@ -1,4 +1,4 @@
-//! Sistema: atualizações pendentes (pacman e flatpak), contagem de pacotes e
+//! Sistema: atualizações pendentes (pacman, AUR e flatpak), contagem de pacotes e
 //! atualização com confirmação.
 
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,10 @@ mod ui;
 pub(crate) struct Info {
     pub(crate) updates: Vec<String>,
     pub(crate) flatpaks: Vec<String>,
+    /// Pacotes do AUR com versão nova, segundo o ajudante instalado.
+    pub(crate) aur: Vec<String>,
+    /// `paru` ou `yay`, o que estiver no PATH.
+    pub(crate) aur_helper: Option<&'static str>,
     pub(crate) packages: usize,
     pub(crate) flatpak_count: usize,
     pub(crate) error: Option<String>,
@@ -36,6 +40,8 @@ pub(crate) struct System {
     info: Arc<Mutex<Info>>,
     logs: Arc<Mutex<LogState>>,
     message: Arc<Mutex<Option<String>>>,
+    /// Depois de "Limpar", só mostra erros a partir deste instante.
+    logs_since: Option<String>,
     pending: Option<Kind>,
     confirm: Option<ConfirmRequest>,
     ctx: egui::Context,
@@ -89,6 +95,7 @@ impl System {
         let system = Self {
             info: Arc::new(Mutex::new(Info::default())),
             logs: Arc::new(Mutex::new(LogState::default())),
+            logs_since: None,
             message: Arc::new(Mutex::new(None)),
             pending: None,
             confirm: None,
@@ -116,7 +123,17 @@ impl System {
         });
     }
 
+    /// Esconde os erros já vistos: a lista volta vazia e só mostra os novos.
+    /// Não apaga nada do journal.
+    pub(crate) fn clear_logs(&mut self) {
+        self.logs_since = Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        if let Ok(mut guard) = self.logs.lock() {
+            guard.entries.clear();
+        }
+    }
+
     pub(crate) fn refresh_logs(&self) {
+        let since = self.logs_since.clone();
         let slot = self.logs.clone();
         let ctx = self.ctx.clone();
         if let Ok(mut guard) = slot.lock() {
@@ -125,19 +142,20 @@ impl System {
         ctx.request_repaint();
         std::thread::spawn(move || {
             let seq = slot.lock().map(|guard| guard.seq + 1).unwrap_or(1);
-            let state = match proc::output(
-                "journalctl",
-                &[
-                    "-p",
-                    "err",
-                    "-b",
-                    "-n",
-                    "200",
-                    "--no-pager",
-                    "-o",
-                    "short-iso",
-                ],
-            ) {
+            let mut args = vec![
+                "-p",
+                "err",
+                "-b",
+                "-n",
+                "200",
+                "--no-pager",
+                "-o",
+                "short-iso",
+            ];
+            if let Some(since) = &since {
+                args.extend(["--since", since]);
+            }
+            let state = match proc::output("journalctl", &args) {
                 Ok(out) => LogState {
                     entries: String::from_utf8_lossy(&out.stdout)
                         .lines()
@@ -176,6 +194,18 @@ impl System {
         };
         self.pending = Some(kind);
         self.confirm = Some(request);
+    }
+
+    /// O ajudante do AUR compila pacotes e pede a senha por conta própria, e
+    /// não deve rodar como root: por isso abre num terminal, e não via pkexec.
+    pub(crate) fn update_aur(&self, helper: &str) {
+        let text = match proc::spawn_in_terminal(&proc::hold_open(helper, &["-Sua"]), None) {
+            Ok(text) => format!("{text}. Ao terminar, clique em Verificar de novo."),
+            Err(err) => err,
+        };
+        if let Ok(mut guard) = self.message.lock() {
+            *guard = Some(text);
+        }
     }
 
     fn run_update(&mut self, kind: Kind) {
@@ -226,6 +256,10 @@ fn collect(seq: u64) -> Info {
         Err(err) => info.error = Some(err),
     }
     info.flatpaks = flatpak_updates();
+    info.aur_helper = aur_helper();
+    if let Some(helper) = info.aur_helper {
+        info.aur = aur_updates(helper);
+    }
     info.packages = count_lines("pacman", &["-Q"]);
     info.flatpak_count = count_lines(
         "flatpak",
@@ -284,6 +318,24 @@ fn pacman_pending() -> Result<Vec<String>, String> {
         .lines()
         .map(str::to_string)
         .collect())
+}
+
+fn aur_helper() -> Option<&'static str> {
+    ["paru", "yay"]
+        .into_iter()
+        .find(|helper| proc::on_path(helper))
+}
+
+/// `-Qua` só olha o AUR; sai com 1 e sem saída quando não há nada.
+fn aur_updates(helper: &str) -> Vec<String> {
+    proc::output(helper, &["-Qua"])
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn flatpak_updates() -> Vec<String> {

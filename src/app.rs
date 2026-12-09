@@ -67,7 +67,7 @@ impl Module {
             Module::Monitor => "CPU, memória, GPU, discos e rede",
             Module::Docker => "Containers, imagens, volumes e logs",
             Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
-            Module::System => "Atualizações, pacotes e ferramentas",
+            Module::System => "Atualizações, pacotes, ferramentas e GPU",
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
             Module::History => "Conversas com agentes de código",
@@ -110,6 +110,7 @@ pub(crate) struct App {
     pub(crate) repos: Repos,
     pub(crate) tools: Tools,
     pub(crate) system: System,
+    pub(crate) gpu: crate::modules::gpu::Gpu,
     pub(crate) history: History,
     pub(crate) rail_expanded: bool,
     pub(crate) system_tab: usize,
@@ -127,6 +128,14 @@ pub(crate) struct App {
     pub(crate) ctx: egui::Context,
     pub(crate) saved: settings::Settings,
     last_save: Instant,
+    /// `ask`, `minimize` ou `quit`; mudável em Configurações.
+    pub(crate) close_action: String,
+    close_prompt: bool,
+    close_remember: bool,
+    /// Fechar de verdade, sem perguntar de novo.
+    quitting: bool,
+    #[cfg(target_os = "linux")]
+    tray: Option<crate::tray::Tray>,
 }
 
 impl App {
@@ -159,6 +168,7 @@ impl App {
             repos,
             tools,
             system,
+            gpu: crate::modules::gpu::Gpu::default(),
             history,
             rail_expanded,
             system_tab: 0,
@@ -171,6 +181,13 @@ impl App {
             palette_open: false,
             palette_query: String::new(),
             palette_focus: false,
+            close_action: settings.close_action.clone(),
+            close_prompt: false,
+            close_remember: false,
+            quitting: false,
+            #[cfg(target_os = "linux")]
+            // Testes não registram ícone de verdade no D-Bus.
+            tray: if cfg!(test) { None } else { crate::tray::Tray::spawn(&ctx) },
             ctx,
             saved: settings,
             last_save: Instant::now(),
@@ -211,6 +228,7 @@ impl App {
             update_notified: self.update_notified.clone(),
             vm_backup_dir: self.vms.backup_dir.clone(),
             system_titlebar: self.system_titlebar,
+            close_action: self.close_action.clone(),
         }
     }
 
@@ -268,6 +286,7 @@ impl App {
                     self.system.refresh();
                     self.system.refresh_logs();
                     self.tools.refresh();
+                    self.gpu.refresh();
                 }
                 Module::GitHub => self.repos.github.refresh(),
                 Module::Repos => self.repos.refresh(),
@@ -300,6 +319,7 @@ impl eframe::App for App {
             crate::ui::window::resize_edges(&self.ctx);
         }
         self.palette();
+        self.watch_close();
         self.watch_alerts();
         self.watch_update();
         crate::ui::widgets::click_ripple(&self.ctx);
@@ -383,6 +403,107 @@ impl App {
         }
     }
 
+    /// Fechar a janela pergunta, minimiza ou sai, conforme a preferência. A
+    /// bandeja reabre (restaura a janela) ou sai de vez.
+    fn watch_close(&mut self) {
+        #[cfg(target_os = "linux")]
+        while let Some(event) = self.tray.as_ref().and_then(crate::tray::Tray::poll) {
+            match event {
+                crate::tray::Event::Open => {
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::Event::Quit => self.quit(),
+            }
+        }
+
+        if self.ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            match self.close_action.as_str() {
+                "quit" => self.quitting = true,
+                "minimize" => self.minimize(),
+                _ => {
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.close_prompt = true;
+                }
+            }
+        }
+        if !self.close_prompt {
+            return;
+        }
+
+        let mut decision: Option<&str> = None;
+        egui::Modal::new(egui::Id::unique("close-prompt"))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::raised())
+                    .stroke(egui::Stroke::new(1.0, theme::hairline()))
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::same(24)),
+            )
+            .show(&self.ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(
+                    egui::RichText::new("Fechar o DevStation?")
+                        .font(theme::display(22.0))
+                        .color(theme::text()),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Minimizado, ele continua rodando: alertas do Monitor e avisos do GitHub seguem chegando, e o ícone da bandeja reabre a janela.",
+                    )
+                    .font(theme::ui(13.0))
+                    .color(theme::dim()),
+                );
+                ui.add_space(12.0);
+                ui.checkbox(&mut self.close_remember, "Lembrar minha escolha");
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Minimizar").clicked() {
+                        decision = Some("minimize");
+                    }
+                    if ui.button("Fechar").clicked() {
+                        decision = Some("quit");
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        decision = Some("cancel");
+                    }
+                });
+            });
+
+        let Some(decision) = decision else {
+            return;
+        };
+        self.close_prompt = false;
+        if self.close_remember && decision != "cancel" {
+            self.close_action = decision.to_string();
+        }
+        match decision {
+            "minimize" => self.minimize(),
+            "quit" => self.quit(),
+            _ => {}
+        }
+    }
+
+    fn minimize(&self) {
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+
+    fn quit(&mut self) {
+        self.quitting = true;
+        // Grava agora: o salvamento atrasado não roda depois que a janela some.
+        let current = self.snapshot();
+        if current != self.saved && current.save().is_ok() {
+            self.saved = current;
+        }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Como a janela foi aberta: a troca de barra só vale ao reabrir.
     pub(crate) fn saved_decorations(&self) -> bool {
         self.opened_decorated
@@ -432,6 +553,21 @@ mod tests {
                     output.textures_delta.clear();
                 }
             }
+        }
+
+        // Abas do Sistema além da primeira, como a de GPU.
+        app.module = Module::System;
+        for tab in 1..4 {
+            app.system_tab = tab;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.content_panel(ui));
+            output.textures_delta.clear();
         }
 
         // O painel Ctrl+K também precisa desenhar sem pânico.

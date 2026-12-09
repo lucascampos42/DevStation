@@ -55,6 +55,19 @@ impl App {
                                 &mut self.system_titlebar,
                                 "Usar a barra de título do sistema",
                             );
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Ao fechar a janela").color(theme::dim()));
+                            ui.horizontal(|ui| {
+                                for (label, key) in [
+                                    ("Perguntar", "ask"),
+                                    ("Minimizar", "minimize"),
+                                    ("Fechar", "quit"),
+                                ] {
+                                    if choice(ui, label, self.close_action == key) {
+                                        self.close_action = key.to_string();
+                                    }
+                                }
+                            });
                             if self.system_titlebar != self.saved_decorations() {
                                 ui.label(
                                     RichText::new("Vale ao reabrir o app.")

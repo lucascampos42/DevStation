@@ -1,6 +1,7 @@
 //! Módulos do DevStation.
 
 pub(crate) mod docker;
+pub(crate) mod gpu;
 pub(crate) mod history;
 pub(crate) mod monitor;
 pub(crate) mod repos;

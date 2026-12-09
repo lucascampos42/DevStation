@@ -274,7 +274,13 @@ impl App {
                     Module::Docker => self.docker.ui(ui),
                     Module::Vms => self.vms.ui(ui),
                     Module::System => {
-                        system_page(ui, &mut self.system, &mut self.tools, &mut self.system_tab);
+                        system_page(
+                            ui,
+                            &mut self.system,
+                            &mut self.tools,
+                            &mut self.gpu,
+                            &mut self.system_tab,
+                        );
                     }
                     Module::Repos => self.repos.ui(ui),
                     Module::GitHub => self.repos.github.ui(ui),
@@ -288,6 +294,7 @@ fn system_page(
     ui: &mut Ui,
     system: &mut crate::modules::system::System,
     tools: &mut crate::modules::tools::Tools,
+    gpu: &mut crate::modules::gpu::Gpu,
     tab: &mut usize,
 ) {
     egui::Frame::new()
@@ -298,11 +305,12 @@ fn system_page(
             bottom: 0,
         })
         .show(ui, |ui| {
-            crate::ui::widgets::tabs(ui, &["Atualizações", "Ferramentas", "Logs"], tab);
+            crate::ui::widgets::tabs(ui, &["Atualizações", "Ferramentas", "Logs", "GPU"], tab);
         });
     match *tab {
         1 => tools.ui(ui),
         2 => system.logs_ui(ui),
+        3 => gpu.ui(ui),
         _ => {
             if *tab != 0 {
                 *tab = 0;

@@ -60,6 +60,18 @@ impl System {
                     {
                         self.ask(Kind::Packages);
                     }
+                    if let Some(helper) = info.aur_helper {
+                        ui.add_space(4.0);
+                        if ui
+                            .add(action_button("Atualizar AUR", false))
+                            .on_hover_text(format!(
+                                "Abre um terminal com {helper} -Sua: compila e instala as versões novas do AUR"
+                            ))
+                            .clicked()
+                        {
+                            self.update_aur(helper);
+                        }
+                    }
                     ui.add_space(4.0);
                     if ui
                         .add(action_button("Atualizar flatpak", false))
@@ -83,7 +95,8 @@ impl System {
                         if info.loading {
                             pill(ui, "verificando…", theme::dim(), theme::hover());
                         } else {
-                            let total = info.updates.len() + info.flatpaks.len();
+                            let total =
+                                info.updates.len() + info.aur.len() + info.flatpaks.len();
                             let (label, color) = if total == 0 {
                                 ("tudo em dia".to_string(), theme::dim())
                             } else {
@@ -132,6 +145,37 @@ impl System {
                                         .color(theme::text()),
                                 );
                                 ui.add_space(3.0);
+                            }
+                        }
+                        ui.add_space(18.0);
+
+                        section_title(ui, "AUR");
+                        let empty = match info.aur_helper {
+                            None => {
+                                Some("Nenhum ajudante do AUR (paru ou yay) instalado".to_string())
+                            }
+                            Some(helper) if info.aur.is_empty() => {
+                                Some(format!("Nenhuma atualização pendente no AUR ({helper})"))
+                            }
+                            Some(_) => None,
+                        };
+                        match empty {
+                            Some(text) => {
+                                ui.label(
+                                    RichText::new(text)
+                                        .font(theme::ui(12.0))
+                                        .color(theme::dim()),
+                                );
+                            }
+                            None => {
+                                for line in &info.aur {
+                                    ui.label(
+                                        RichText::new(line)
+                                            .font(theme::mono(11.0))
+                                            .color(theme::text()),
+                                    );
+                                    ui.add_space(3.0);
+                                }
                             }
                         }
                         ui.add_space(18.0);
@@ -244,6 +288,20 @@ impl System {
                     if ui.add(action_button("Atualizar logs", false)).clicked() {
                         self.refresh_logs();
                     }
+                    let has_entries = !state.entries.is_empty();
+                    if ui
+                        .add_enabled(has_entries, action_button("Copiar", false))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(state.entries.join("\n"));
+                    }
+                    if ui
+                        .add_enabled(has_entries, action_button("Limpar", false))
+                        .on_hover_text("Esconde os erros já vistos; só os novos aparecem. O journal não é apagado.")
+                        .clicked()
+                    {
+                        self.clear_logs();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if state.loading {
                             pill(ui, "lendo…", theme::dim(), theme::hover());
@@ -284,9 +342,13 @@ impl System {
                         }
                         if state.entries.is_empty() {
                             ui.label(
-                                RichText::new("Nenhum erro do journal neste boot")
-                                    .font(theme::ui(12.0))
-                                    .color(theme::dim()),
+                                RichText::new(if self.logs_since.is_some() {
+                                    "Nenhum erro novo desde a limpeza"
+                                } else {
+                                    "Nenhum erro do journal neste boot"
+                                })
+                                .font(theme::ui(12.0))
+                                .color(theme::dim()),
                             );
                             return;
                         }

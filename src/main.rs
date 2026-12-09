@@ -7,6 +7,8 @@ mod modules;
 mod proc;
 mod settings;
 mod theme;
+#[cfg(target_os = "linux")]
+mod tray;
 mod ui;
 mod update;
 

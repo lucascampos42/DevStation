@@ -767,6 +767,17 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
             );
             return;
         }
+        // Duas placas cabem juntas no mesmo card; com mais, segue o seletor.
+        if count == 2 {
+            head(ui, "GPU", Some("2 placas"));
+            ui.add_space(4.0);
+            gpu_compact(ui, &snap.gpus[0]);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            gpu_compact(ui, &snap.gpus[1]);
+            return;
+        }
         let index = (*selected).min(count.saturating_sub(1));
         *selected = index;
         ui.horizontal(|ui| {
@@ -860,6 +871,65 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
             small(ui, "o driver não informa o uso");
         }
     });
+}
+
+/// Uma placa em metade do card: uso em tamanho médio, o resto nas fontes de sempre.
+fn gpu_compact(ui: &mut Ui, gpu: &super::GpuInfo) {
+    ui.horizontal(|ui| {
+        match gpu.usage {
+            Some(usage) => mid(ui, &format!("{usage:.0}%"), value_color(usage)),
+            None => mid(ui, "N/A", theme::faint()),
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(hotspot) = gpu.hotspot {
+                ui.label(
+                    RichText::new(format!("hotspot {hotspot:.0} °C"))
+                        .font(theme::mono(11.0))
+                        .color(temp_color(hotspot)),
+                );
+            }
+            if let Some(watts) = gpu.watts {
+                ui.label(
+                    RichText::new(format!("{watts:.0} W"))
+                        .font(theme::mono(12.0))
+                        .color(theme::dim()),
+                );
+            }
+            if let Some(temp) = gpu.temp {
+                ui.label(
+                    RichText::new(format!("{temp:.0} °C"))
+                        .font(theme::mono(12.0))
+                        .color(temp_color(temp)),
+                );
+            }
+            ui.add(
+                Label::new(
+                    RichText::new(&gpu.name)
+                        .font(theme::mono(11.0))
+                        .color(theme::faint()),
+                )
+                .truncate(),
+            );
+        });
+    });
+    if let Some(usage) = gpu.usage {
+        bar(ui, usage / 100.0);
+    }
+    ui.add_space(6.0);
+    match (gpu.used_memory, gpu.total_memory) {
+        (Some(used), Some(total)) => {
+            let used_pct = pct(used, total);
+            ui.horizontal(|ui| {
+                small(ui, &format!("VRAM {used_pct:.0}%"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    small(ui, &format!("{} / {}", fmt_bytes(used), fmt_bytes(total)));
+                });
+            });
+            ui.add_space(4.0);
+            bar(ui, used_pct / 100.0);
+        }
+        _ => small(ui, "VRAM indisponível"),
+    }
 }
 
 fn nav(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
@@ -1369,6 +1439,42 @@ fn fmt_uptime(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Duas placas no card de GPU cabem na altura fixa da linha, sem cortar.
+    #[test]
+    fn two_gpus_fit_the_card() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let gpu = super::super::GpuInfo {
+            name: "AMD Radeon RX 9060 XT (RADV GFX1200)".to_string(),
+            usage: Some(56.0),
+            used_memory: Some(13 << 30),
+            total_memory: Some(16 << 30),
+            temp: Some(61.0),
+            hotspot: Some(78.0),
+            watts: Some(140.0),
+        };
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = ui
+                .vertical(|ui| {
+                    ui.set_width(260.0);
+                    head(ui, "GPU", Some("2 placas"));
+                    ui.add_space(4.0);
+                    gpu_compact(ui, &gpu);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    gpu_compact(ui, &gpu);
+                })
+                .response
+                .rect;
+            height = rect.height();
+        });
+        output.textures_delta.clear();
+        // Área útil do card: ROW_H menos a moldura que `card` desconta.
+        assert!(height <= ROW_H - 34.0, "conteúdo com {height} pt não cabe");
+    }
 
     #[test]
     fn formats_uptime() {
