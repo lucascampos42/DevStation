@@ -1039,39 +1039,26 @@ fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
             );
             return;
         }
+        // Endereço fica com o espaço livre; processo tem teto e corta com "…".
+        let (port_w, proto_w) = (52.0, 44.0);
+        let avail = ui.available_width() - port_w - proto_w - LIST_SPACING[0] * 3.0;
+        let process_w = (avail * 0.4).clamp(70.0, 170.0);
+        let address_w = (avail - process_w).max(60.0);
+        let widths = [port_w, proto_w, address_w, process_w];
         egui::Grid::new("monitor-ports")
             .num_columns(4)
             .striped(true)
             .spacing(LIST_SPACING)
             .min_row_height(LIST_ROW_H)
             .show(ui, |ui| {
-                for title in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO"] {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::mono(10.0))
-                            .color(theme::faint()),
-                    );
+                for (i, title) in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    cell(ui, widths[i], false, header(title));
                 }
                 ui.end_row();
                 for port in snap.ports.iter().take(LIST_ROWS) {
-                    ui.label(
-                        RichText::new(port.port.to_string())
-                            .font(theme::mono(11.0))
-                            .color(theme::text()),
-                    );
-                    ui.label(
-                        RichText::new(&port.proto)
-                            .font(theme::mono(11.0))
-                            .color(theme::dim()),
-                    );
-                    ui.add(
-                        Label::new(
-                            RichText::new(&port.address)
-                                .font(theme::mono(11.0))
-                                .color(theme::faint()),
-                        )
-                        .truncate(),
-                    );
                     let process = if port.process.is_empty() {
                         "—".to_string()
                     } else if port.pid > 0 {
@@ -1079,11 +1066,20 @@ fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
                     } else {
                         port.process.clone()
                     };
-                    ui.label(
-                        RichText::new(process)
-                            .font(theme::mono(11.0))
-                            .color(theme::dim()),
+                    cell(
+                        ui,
+                        port_w,
+                        false,
+                        mono(port.port.to_string(), theme::text()),
                     );
+                    cell(ui, proto_w, false, mono(port.proto.clone(), theme::dim()));
+                    cell(
+                        ui,
+                        address_w,
+                        false,
+                        mono(port.address.clone(), theme::faint()),
+                    );
+                    cell(ui, process_w, false, mono(process, theme::dim()));
                     ui.end_row();
                 }
             });
@@ -1291,41 +1287,69 @@ fn procs_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
             );
             return;
         }
+        // Larguras fixas nos números; o nome fica com o resto do card.
+        let (pid_w, cpu_w, mem_w) = (56.0, 52.0, 72.0);
+        let name_w =
+            (ui.available_width() - pid_w - cpu_w - mem_w - LIST_SPACING[0] * 3.0).max(60.0);
+        let widths = [pid_w, name_w, cpu_w, mem_w];
         egui::Grid::new("monitor-procs")
             .num_columns(4)
             .striped(true)
             .spacing(LIST_SPACING)
             .min_row_height(LIST_ROW_H)
             .show(ui, |ui| {
-                for title in ["PID", "NOME", "CPU", "MEM"] {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::mono(10.0))
-                            .color(theme::faint()),
-                    );
+                for (i, title) in ["PID", "NOME", "CPU", "MEM"].into_iter().enumerate() {
+                    cell(ui, widths[i], i >= 2, header(title));
                 }
                 ui.end_row();
 
                 for process in snap.procs.iter().take(LIST_ROWS) {
-                    ui.label(
-                        RichText::new(process.pid.to_string())
-                            .font(theme::mono(11.0))
-                            .color(theme::faint()),
+                    cell(
+                        ui,
+                        pid_w,
+                        false,
+                        mono(process.pid.to_string(), theme::faint()),
                     );
-                    ui.add(
-                        Label::new(
-                            RichText::new(elide(&process.name, 30))
-                                .font(theme::mono(11.0))
-                                .color(theme::text()),
-                        )
-                        .truncate(),
+                    cell(ui, name_w, false, mono(process.name.clone(), theme::text()));
+                    cell(
+                        ui,
+                        cpu_w,
+                        true,
+                        mono(format!("{:.1}%", process.cpu), theme::dim()),
                     );
-                    right(ui, &format!("{:.1}%", process.cpu));
-                    right(ui, &fmt_bytes(process.memory));
+                    cell(
+                        ui,
+                        mem_w,
+                        true,
+                        mono(fmt_bytes(process.memory), theme::dim()),
+                    );
                     ui.end_row();
                 }
             });
     });
+}
+
+/// Célula de largura fixa numa tabela; texto que não cabe termina em "…".
+fn cell(ui: &mut Ui, width: f32, align_right: bool, text: RichText) {
+    let layout = if align_right {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    ui.allocate_ui_with_layout(egui::vec2(width, LIST_ROW_H), layout, |ui| {
+        ui.set_width(width);
+        ui.add(Label::new(text).truncate());
+    });
+}
+
+fn header(title: &str) -> RichText {
+    RichText::new(title)
+        .font(theme::mono(10.0))
+        .color(theme::faint())
+}
+
+fn mono(text: String, color: Color32) -> RichText {
+    RichText::new(text).font(theme::mono(11.0)).color(color)
 }
 
 fn right(ui: &mut Ui, text: &str) {
@@ -1463,6 +1487,63 @@ mod tests {
         // Área útil do card: ROW_H menos a moldura que `card` desconta.
         assert!(height <= ROW_H - 34.0, "conteúdo com {height} pt não cabe");
         assert!(width <= 170.0, "linha com {width} pt estoura a largura");
+    }
+
+    /// Nome e endereço longos cortam com "…" em vez de alargar a tabela.
+    #[test]
+    fn long_names_stay_inside_the_list_cards() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let long = "um-processo-com-nome-bem-comprido-demais".repeat(2);
+        let snap = Snapshot {
+            seq: 1,
+            procs: vec![
+                super::super::ProcInfo {
+                    pid: 1_234_567,
+                    name: long.clone(),
+                    cpu: 99.9,
+                    memory: 12 << 30,
+                    ..Default::default()
+                };
+                LIST_ROWS
+            ],
+            ports: vec![
+                super::super::PortInfo {
+                    proto: "tcp6".to_string(),
+                    port: 65_535,
+                    address: "[fe80::1234:5678:9abc:def0]".to_string(),
+                    process: long,
+                    pid: 1_234_567,
+                };
+                LIST_ROWS
+            ],
+            ..Default::default()
+        };
+        for card_fn in [procs_card, ports_card] {
+            let mut width = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                width = ui
+                    .vertical(|ui| card_fn(ui, 360.0, ROW_H, &snap, &mut false))
+                    .response
+                    .rect
+                    .width();
+            });
+            output.textures_delta.clear();
+            // Base: o mesmo card sem nada dentro (a moldura soma a borda).
+            let mut base = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                base = ui
+                    .vertical(|ui| card_fn(ui, 360.0, ROW_H, &Snapshot::default(), &mut false))
+                    .response
+                    .rect
+                    .width();
+            });
+            output.textures_delta.clear();
+            assert!(
+                width <= base,
+                "tabela com {width} pt passa do card ({base} pt)"
+            );
+        }
     }
 
     #[test]
