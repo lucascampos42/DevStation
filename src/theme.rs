@@ -9,13 +9,14 @@ use egui::{
 const DARK: Palette = Palette {
     bg: Color32::from_rgb(0x0c, 0x0d, 0x12),
     panel: Color32::from_rgb(0x09, 0x0a, 0x0e),
-    raised: Color32::from_rgb(0x14, 0x16, 0x1d),
-    hover: Color32::from_rgb(0x1d, 0x20, 0x2a),
-    hairline: Color32::from_rgb(0x23, 0x26, 0x31),
+    raised: Color32::from_rgb(0x16, 0x18, 0x20),
+    hover: Color32::from_rgb(0x23, 0x27, 0x33),
+    hairline: Color32::from_rgb(0x28, 0x2c, 0x38),
     text: Color32::from_rgb(0xec, 0xee, 0xf2),
     dim: Color32::from_rgb(0x9c, 0xa3, 0xaf),
     // ≥ 5:1 sobre `panel` e `bg`: o texto pequeno precisa passar no AA.
     faint: Color32::from_rgb(0x82, 0x8a, 0x98),
+    warn: Color32::from_rgb(0xfb, 0xbf, 0x24),
     danger: Color32::from_rgb(0xf0, 0x71, 0x6a),
 };
 
@@ -23,11 +24,12 @@ const LIGHT: Palette = Palette {
     bg: Color32::from_rgb(0xf4, 0xf5, 0xf7),
     panel: Color32::from_rgb(0xec, 0xee, 0xf2),
     raised: Color32::from_rgb(0xff, 0xff, 0xff),
-    hover: Color32::from_rgb(0xe6, 0xe8, 0xed),
+    hover: Color32::from_rgb(0xdf, 0xe3, 0xec),
     hairline: Color32::from_rgb(0xd9, 0xdb, 0xe2),
     text: Color32::from_rgb(0x19, 0x1b, 0x22),
     dim: Color32::from_rgb(0x4e, 0x55, 0x61),
     faint: Color32::from_rgb(0x5f, 0x66, 0x73),
+    warn: Color32::from_rgb(0xb4, 0x53, 0x09),
     danger: Color32::from_rgb(0xc1, 0x40, 0x3a),
 };
 
@@ -40,6 +42,7 @@ struct Palette {
     text: Color32,
     dim: Color32,
     faint: Color32,
+    warn: Color32,
     danger: Color32,
 }
 
@@ -139,6 +142,9 @@ pub fn accent_soft() -> Color32 {
     let a = accent();
     Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if is_light() { 0x1a } else { 0x2e })
 }
+pub fn warn() -> Color32 {
+    palette().warn
+}
 pub fn danger() -> Color32 {
     palette().danger
 }
@@ -148,6 +154,47 @@ pub fn top_highlight() -> Color32 {
     } else {
         Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 18)
     }
+}
+
+/// Sombra de cartão: perto da superfície.
+pub fn shadow_card() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: shadow_color(0x1c, 110),
+    }
+}
+
+/// Sombra do que flutua sobre a tela, como os modais.
+pub fn shadow_float() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 14],
+        blur: 44,
+        spread: 2,
+        color: shadow_color(0x38, 170),
+    }
+}
+
+/// No claro a sombra puxa para o azul-cinza do fundo; preto puro sujaria.
+pub fn shadow_color(light: u8, dark: u8) -> Color32 {
+    if is_light() {
+        Color32::from_rgba_unmultiplied(0x1f, 0x29, 0x44, light)
+    } else {
+        Color32::from_black_alpha(dark)
+    }
+}
+
+/// Cor de fundo do próximo botão de `ui`, reagindo ao ponteiro. `Button::fill`
+/// desliga o realce do egui; aqui só a cor muda, nunca o tamanho.
+pub fn lit(ui: &egui::Ui, fill: Color32) -> Color32 {
+    // O egui também decide o estado pela resposta do quadro anterior.
+    let strength = match ui.ctx().read_response(ui.next_auto_id()) {
+        Some(last) if last.is_pointer_button_down_on() => 0.18,
+        Some(last) if last.hovered() || last.has_focus() => 0.10,
+        _ => return fill,
+    };
+    fill.blend(text().gamma_multiply(strength))
 }
 
 pub fn ui(size: f32) -> FontId {
@@ -288,18 +335,12 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         visuals.window_fill = raised();
         visuals.window_stroke = Stroke::new(1.0, hairline());
         visuals.window_corner_radius = 16.into();
-        let shadow_alpha = if light { 40 } else { 110 };
-        visuals.window_shadow = egui::Shadow {
-            offset: [0, 10],
-            blur: 32,
-            spread: 0,
-            color: Color32::from_black_alpha(shadow_alpha),
-        };
+        visuals.window_shadow = shadow_float();
         visuals.popup_shadow = egui::Shadow {
             offset: [0, 6],
             blur: 18,
             spread: 0,
-            color: Color32::from_black_alpha(shadow_alpha / 2),
+            color: shadow_color(0x28, 120),
         };
         visuals.menu_corner_radius = 12.into();
         visuals.extreme_bg_color = panel();
@@ -313,6 +354,8 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         );
         visuals.selection.stroke = Stroke::new(1.0, accent());
 
+        // A borda tem a mesma largura em todos os estados: o egui desconta a
+        // diferença do espaço interno, e o botão encolheria sob o ponteiro.
         let widgets = &mut visuals.widgets;
         widgets.noninteractive.bg_fill = panel();
         widgets.noninteractive.weak_bg_fill = panel();
@@ -321,15 +364,15 @@ pub fn apply_palette(ctx: &Context, light: bool) {
         widgets.noninteractive.corner_radius = 10.into();
 
         widgets.inactive.bg_fill = raised();
-        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.inactive.weak_bg_fill = raised();
+        widgets.inactive.bg_stroke = Stroke::new(1.0, hairline());
         widgets.inactive.fg_stroke = Stroke::new(1.0, text());
         widgets.inactive.corner_radius = 10.into();
 
         for widget in [&mut widgets.hovered, &mut widgets.active] {
             widget.bg_fill = hover();
             widget.weak_bg_fill = hover();
-            widget.bg_stroke = Stroke::new(1.0, hairline());
+            widget.bg_stroke = Stroke::new(1.0, accent().gamma_multiply(0.45));
             widget.fg_stroke = Stroke::new(1.0, text());
             widget.corner_radius = 10.into();
         }

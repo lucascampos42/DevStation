@@ -84,7 +84,6 @@ impl App {
                                             .font(theme::ui(12.0))
                                             .color(theme::dim()),
                                     )
-                                    .fill(theme::raised())
                                     .corner_radius(99)
                                     .min_size(egui::vec2(20.0, 20.0)),
                                 )
@@ -625,7 +624,7 @@ pub(crate) fn period_chip(ui: &mut Ui, label: &str, active: bool) -> Response {
     };
     ui.add(
         Button::new(RichText::new(label).font(theme::ui(12.0)).color(text))
-            .fill(fill)
+            .fill(theme::lit(ui, fill))
             .stroke(stroke)
             .corner_radius(20)
             .min_size(egui::vec2(0.0, 25.0)),

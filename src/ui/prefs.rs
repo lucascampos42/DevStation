@@ -60,7 +60,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 for (label, key) in [
                                     ("Perguntar", "ask"),
-                                    ("Minimizar", "minimize"),
+                                    (self.keep_label(), "minimize"),
                                     ("Fechar", "quit"),
                                 ] {
                                     if choice(ui, label, self.close_action == key) {
@@ -207,11 +207,14 @@ impl App {
                     theme::faint()
                 });
                 let button = egui::Button::new(text)
-                    .fill(if active {
-                        theme::accent_soft()
-                    } else {
-                        theme::raised()
-                    })
+                    .fill(theme::lit(
+                        ui,
+                        if active {
+                            theme::accent_soft()
+                        } else {
+                            theme::raised()
+                        },
+                    ))
                     .stroke(Stroke::new(1.0, theme::hairline()))
                     .corner_radius(8);
                 if ui.add(button).on_hover_text(command).clicked() {
@@ -240,11 +243,14 @@ fn choice(ui: &mut Ui, label: &str, active: bool) -> bool {
     });
     ui.add(
         egui::Button::new(text)
-            .fill(if active {
-                theme::accent_soft()
-            } else {
-                theme::raised()
-            })
+            .fill(theme::lit(
+                ui,
+                if active {
+                    theme::accent_soft()
+                } else {
+                    theme::raised()
+                },
+            ))
             .stroke(Stroke::new(1.0, theme::hairline()))
             .corner_radius(8),
     )
@@ -257,6 +263,7 @@ fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
         .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(14)
         .inner_margin(Margin::same(18))
+        .shadow(theme::shadow_card())
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, title);

@@ -30,6 +30,14 @@ pub(crate) struct Repo {
     pub(crate) compose: Option<String>,
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Worktree {
+    pub(crate) path: String,
+    pub(crate) branch: String,
+    /// Worktree principal do repositório: não pode ser removida.
+    pub(crate) main: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Changes {
     pub(crate) path: String,
@@ -37,6 +45,9 @@ pub(crate) struct Changes {
     pub(crate) commits: Vec<(String, String)>,
     pub(crate) branches: Vec<String>,
     pub(crate) current: String,
+    /// Branches já mergeadas em HEAD, sem a atual nem main/master.
+    pub(crate) merged: Vec<String>,
+    pub(crate) worktrees: Vec<Worktree>,
     /// Página do repo no GitHub, quando o `origin` aponta para lá.
     pub(crate) web: Option<String>,
     /// Última execução de CI da branch atual no GitHub.
@@ -78,6 +89,11 @@ pub(crate) struct Repos {
     filter: String,
     show_just: bool,
     show_clean: bool,
+    show_work: bool,
+    work_branch: String,
+    work_path: String,
+    /// Ação git aguardando confirmação (apagar branches, remover worktree).
+    pending_git: Option<(String, Vec<Vec<String>>)>,
     /// Resultado da varredura de limpeza: None enquanto calcula.
     clean: Arc<Mutex<Option<Vec<clean::Candidate>>>>,
     clean_pick: std::collections::HashSet<PathBuf>,
@@ -109,6 +125,10 @@ impl Repos {
             filter: String::new(),
             show_just: false,
             show_clean: false,
+            show_work: false,
+            work_branch: String::new(),
+            work_path: String::new(),
+            pending_git: None,
             clean: Arc::default(),
             clean_pick: Default::default(),
             pending_clean: None,
@@ -388,6 +408,87 @@ impl Repos {
         });
     }
 
+    pub(crate) fn ask_delete_merged(&mut self, branches: Vec<String>) {
+        if branches.is_empty() {
+            return;
+        }
+        let list: Vec<String> = branches.iter().take(8).cloned().collect();
+        let mut body = list.join(", ");
+        if branches.len() > list.len() {
+            body.push_str(&format!(" e mais {}", branches.len() - list.len()));
+        }
+        body.push_str(
+            ".\\n\\ngit branch -d só apaga as já mergeadas; branch não mergeada é recusada.",
+        );
+        self.confirm = Some(ConfirmRequest {
+            heading: format!("Apagar {} branch(es) mergeada(s)?", branches.len()),
+            body,
+            action: "Apagar".to_string(),
+            danger: true,
+        });
+        let mut args = vec!["branch".to_string(), "-d".to_string()];
+        args.extend(branches);
+        self.pending_git = Some(("Apagar branches".to_string(), vec![args]));
+    }
+
+    pub(crate) fn ask_worktree_remove(&mut self, path: &str) {
+        self.confirm = Some(ConfirmRequest {
+            heading: "Remover esta worktree?".to_string(),
+            body: format!(
+                "git worktree remove {path}\\n\\nApaga a pasta da worktree; a branch continua existindo. \
+                 Com alterações não commitadas o git recusa e nada é apagado."
+            ),
+            action: "Remover".to_string(),
+            danger: true,
+        });
+        self.pending_git = Some((
+            "Remover worktree".to_string(),
+            vec![vec![
+                "worktree".to_string(),
+                "remove".to_string(),
+                path.to_string(),
+            ]],
+        ));
+    }
+
+    pub(crate) fn create_worktree(&mut self, repo_dir: &str, branch: &str, path: &str) {
+        let branch = branch.trim();
+        let path = path.trim();
+        let valid = |text: &str| !text.starts_with('-') && !text.contains(char::is_whitespace);
+        if branch.is_empty() || !valid(branch) || (!path.is_empty() && !valid(path)) {
+            self.say("Branch ou caminho inválido".to_string());
+            return;
+        }
+        let target = if path.is_empty() {
+            directories::BaseDirs::new()
+                .map(|base| {
+                    let repo = Path::new(repo_dir)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "repo".to_string());
+                    base.home_dir()
+                        .join("worktrees")
+                        .join(format!("{repo}-{branch}"))
+                        .display()
+                        .to_string()
+                })
+                .unwrap_or_else(|| format!("worktrees/{branch}"))
+        } else {
+            expand(path).display().to_string()
+        };
+        self.show_work = false;
+        self.run_git(
+            "Nova worktree",
+            vec![vec![
+                "worktree".to_string(),
+                "add".to_string(),
+                "-b".to_string(),
+                branch.to_string(),
+                target,
+            ]],
+        );
+    }
+
     fn say(&self, text: String) {
         if let Ok(mut guard) = self.message.lock() {
             *guard = Some(text);
@@ -591,7 +692,59 @@ fn read_changes(path: &Path) -> Changes {
             .map(str::to_string)
             .collect();
     }
+    changes.worktrees = read_worktrees(&dir);
+    if let Ok(raw) = proc::run(
+        "git",
+        &[
+            "-C",
+            &dir,
+            "branch",
+            "--merged",
+            "HEAD",
+            "--format=%(refname:short)",
+        ],
+    ) {
+        changes.merged = filter_merged(&raw, &changes.current);
+    }
     changes
+}
+
+fn read_worktrees(dir: &str) -> Vec<Worktree> {
+    proc::run("git", &["-C", dir, "worktree", "list", "--porcelain"])
+        .map(|raw| parse_worktrees(&raw))
+        .unwrap_or_default()
+}
+
+/// Blocos separados por linha em branco: `worktree <caminho>` e
+/// `branch refs/heads/<nome>`; o primeiro é a worktree principal.
+fn parse_worktrees(raw: &str) -> Vec<Worktree> {
+    let mut out: Vec<Worktree> = Vec::new();
+    for block in raw.split("\n\n") {
+        let path = block
+            .lines()
+            .find_map(|line| line.strip_prefix("worktree ").map(str::to_string));
+        let branch = block
+            .lines()
+            .find_map(|line| line.strip_prefix("branch refs/heads/").map(str::to_string))
+            .unwrap_or_default();
+        if let Some(path) = path {
+            let main = out.is_empty();
+            out.push(Worktree { path, branch, main });
+        }
+    }
+    out
+}
+
+/// `git branch --merged HEAD`: tira a branch atual e main/master, que não podem
+/// ser apagadas por engano.
+fn filter_merged(raw: &str, current: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|branch| {
+            !branch.is_empty() && *branch != current && !matches!(*branch, "main" | "master")
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// `git@github.com:dono/repo.git` ou `https://github.com/dono/repo` → URL web.
@@ -625,6 +778,27 @@ mod tests {
         std::fs::write(dir.join("compose.yaml"), "services: {}").unwrap();
         assert_eq!(compose_file(&dir), Some("compose.yaml"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_worktree_list() {
+        let raw = "worktree /home/u/repo\nHEAD abc\nbranch refs/heads/main\n\n\
+                   worktree /home/u/wt/feat\nHEAD def\nbranch refs/heads/feat\n\n\
+                   worktree /home/u/wt/detached\nHEAD 012\n";
+        let trees = parse_worktrees(raw);
+        assert_eq!(trees.len(), 3);
+        assert_eq!(trees[0].path, "/home/u/repo");
+        assert_eq!(trees[0].branch, "main");
+        assert!(trees[0].main);
+        assert_eq!(trees[1].branch, "feat");
+        assert!(!trees[1].main);
+        assert_eq!(trees[2].branch, "");
+    }
+
+    #[test]
+    fn merged_branches_skip_current_and_default() {
+        let raw = "feat/a\nmain\nmaster\ncurrent\nfeat/b\n";
+        assert_eq!(filter_merged(raw, "current"), vec!["feat/a", "feat/b"]);
     }
 
     #[test]

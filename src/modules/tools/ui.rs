@@ -1,7 +1,7 @@
 //! Versões instaladas e serviços com falha.
 
 use eframe::egui;
-use egui::{Frame, Label, Margin, RichText, Stroke, Ui};
+use egui::{Frame, Label, Margin, RichText, Ui};
 
 use super::Tools;
 use crate::theme;
@@ -51,8 +51,6 @@ impl Tools {
                                     .font(theme::ui(12.5))
                                     .color(theme::text()),
                             )
-                            .fill(theme::raised())
-                            .stroke(Stroke::new(1.0, theme::hairline()))
                             .corner_radius(8)
                             .min_size(egui::vec2(0.0, 26.0)),
                         )
@@ -134,8 +132,6 @@ impl Tools {
                                                             .font(theme::ui(12.0))
                                                             .color(theme::text()),
                                                     )
-                                                    .fill(theme::raised())
-                                                    .stroke(Stroke::new(1.0, theme::hairline()))
                                                     .corner_radius(7)
                                                     .min_size(egui::vec2(0.0, 24.0)),
                                                 )

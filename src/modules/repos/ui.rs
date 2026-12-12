@@ -17,7 +17,9 @@ impl Repos {
             match confirm(&ctx, &request) {
                 Some(true) => {
                     self.confirm = None;
-                    if let Some(paths) = self.pending_clean.take() {
+                    if let Some((label, steps)) = self.pending_git.take() {
+                        self.run_git(&label, steps);
+                    } else if let Some(paths) = self.pending_clean.take() {
                         self.run_clean(paths);
                     } else if let Some(job) = self.pending.take() {
                         self.run_compose(job);
@@ -26,6 +28,7 @@ impl Repos {
                 Some(false) => {
                     self.confirm = None;
                     self.pending = None;
+                    self.pending_git = None;
                     self.pending_clean = None;
                 }
                 None => {}
@@ -271,6 +274,16 @@ impl Repos {
                 {
                     self.open_terminal(&changes.dir);
                 }
+                if ui
+                    .add(button(
+                        &format!("Worktrees · {}", changes.worktrees.len()),
+                        false,
+                    ))
+                    .on_hover_text("Lista, cria e remove worktrees do repositório")
+                    .clicked()
+                {
+                    self.show_work = true;
+                }
                 if !changes.tasks.is_empty()
                     && ui
                         .add(button(&format!("Tarefas · {}", changes.tasks.len()), false))
@@ -297,6 +310,9 @@ impl Repos {
         }
         if self.show_just {
             self.tasks_window(ui.ctx(), changes);
+        }
+        if self.show_work {
+            self.worktrees_window(ui.ctx(), changes);
         }
         if let Some(error) = &changes.error {
             ui.add_space(10.0);
@@ -351,7 +367,7 @@ impl Repos {
                     };
                     let response = ui.add(
                         egui::Button::new(RichText::new(branch).font(theme::mono(11.0)).color(fg))
-                            .fill(bg)
+                            .fill(theme::lit(ui, bg))
                             .stroke(Stroke::new(1.0, theme::hairline()))
                             .corner_radius(7)
                             .small(),
@@ -366,6 +382,21 @@ impl Repos {
                     }
                 }
             });
+            if !changes.merged.is_empty() {
+                ui.add_space(4.0);
+                let label = format!("Apagar {} mergeada(s)", changes.merged.len());
+                if ui
+                    .add(button(&label, true))
+                    .on_hover_text(format!(
+                        "Já estão em {}: {}\ngit branch -d (recusa branch não mergeada)",
+                        changes.current,
+                        changes.merged.join(", ")
+                    ))
+                    .clicked()
+                {
+                    self.ask_delete_merged(changes.merged.clone());
+                }
+            }
             if let Some(branch) = switch {
                 self.run_git(
                     &format!("Trocando para {branch}"),
@@ -538,8 +569,6 @@ impl Repos {
                     if ui
                         .add(
                             egui::Button::new(text)
-                                .fill(theme::raised())
-                                .stroke(Stroke::new(1.0, theme::hairline()))
                                 .corner_radius(8)
                                 .min_size(Vec2::new(0.0, 26.0)),
                         )
@@ -713,6 +742,113 @@ impl Repos {
         }
     }
 
+    fn worktrees_window(&mut self, ctx: &egui::Context, changes: &Changes) {
+        let mut open = self.show_work;
+        let mut remove = None;
+        let mut editor = None;
+        let mut create = None;
+        egui::Window::new("Worktrees")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Uma worktree é uma pasta extra do mesmo repositório, em outra branch.",
+                    )
+                    .font(theme::ui(12.0))
+                    .color(theme::dim()),
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for tree in &changes.worktrees {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(if tree.branch.is_empty() {
+                                            "(detached)"
+                                        } else {
+                                            &tree.branch
+                                        })
+                                        .font(theme::mono(11.5))
+                                        .color(if tree.main {
+                                            theme::accent()
+                                        } else {
+                                            theme::text()
+                                        }),
+                                    );
+                                    ui.label(
+                                        RichText::new(&tree.path)
+                                            .font(theme::mono(10.5))
+                                            .color(theme::faint()),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if tree.main {
+                                        pill(ui, "principal", theme::dim(), theme::raised());
+                                    } else {
+                                        if ui.add(button("Remover", true)).clicked() {
+                                            remove = Some(tree.path.clone());
+                                        }
+                                        if ui.add(button("Editor", false)).clicked() {
+                                            editor = Some(tree.path.clone());
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.add_space(8.0);
+                section_title(ui, "Nova worktree");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.work_branch)
+                            .hint_text("branch nova")
+                            .font(theme::mono(12.0))
+                            .desired_width(180.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.work_path)
+                            .hint_text("pasta (padrão: ~/worktrees/<repo>-<branch>)")
+                            .font(theme::mono(11.0))
+                            .desired_width(300.0),
+                    );
+                });
+                ui.add_space(6.0);
+                let branch = self.work_branch.trim();
+                let valid = !branch.is_empty()
+                    && !branch.starts_with('-')
+                    && !branch.contains(char::is_whitespace);
+                if ui
+                    .add_enabled(valid, button("Criar worktree", false))
+                    .on_hover_text("Cria a pasta e muda a nova branch para ela\ngit worktree add -b <branch> <pasta>")
+                    .clicked()
+                {
+                    create = Some((
+                        self.work_branch.trim().to_string(),
+                        self.work_path.trim().to_string(),
+                    ));
+                }
+            });
+        self.show_work = open;
+        if let Some(path) = editor {
+            self.open_editor(&path);
+        }
+        if let Some(path) = remove {
+            self.ask_worktree_remove(&path);
+        }
+        if let Some((branch, path)) = create {
+            self.work_branch.clear();
+            self.work_path.clear();
+            self.create_worktree(&changes.dir, &branch, &path);
+        }
+    }
+
     fn tasks_window(&mut self, ctx: &egui::Context, changes: &Changes) {
         let mut run = None;
         egui::Window::new("Tarefas do projeto")
@@ -776,8 +912,6 @@ pub(super) fn button(label: &str, danger: bool) -> egui::Button<'static> {
         theme::text()
     };
     egui::Button::new(RichText::new(label).font(theme::ui(12.5)).color(color))
-        .fill(theme::raised())
-        .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(8)
         .min_size(Vec2::new(0.0, 26.0))
 }

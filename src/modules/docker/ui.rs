@@ -264,6 +264,7 @@ impl Docker {
             .stroke(Stroke::new(1.0, theme::hairline()))
             .corner_radius(10)
             .inner_margin(Margin::same(12))
+            .shadow(theme::shadow_card())
             .show(ui, |ui| {
                 egui::ScrollArea::both()
                     .stick_to_bottom(true)
@@ -354,8 +355,6 @@ fn plain_button(ui: &mut Ui, label: &str) -> Response {
                 .font(theme::ui(12.5))
                 .color(theme::dim()),
         )
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(7)
         .min_size(egui::vec2(0.0, 26.0)),
     )
@@ -370,11 +369,14 @@ fn button(ui: &mut Ui, label: &str, danger: bool) -> Response {
     };
     ui.add(
         egui::Button::new(RichText::new(label).font(theme::ui(13.0)).color(color))
-            .fill(if danger {
-                theme::danger().gamma_multiply(0.14)
-            } else {
-                theme::raised()
-            })
+            .fill(theme::lit(
+                ui,
+                if danger {
+                    theme::danger().gamma_multiply(0.14)
+                } else {
+                    theme::raised()
+                },
+            ))
             .stroke(Stroke::new(
                 1.0,
                 if danger {

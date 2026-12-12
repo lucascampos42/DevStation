@@ -190,8 +190,6 @@ impl App {
                                 .font(theme::ui(12.5))
                                 .color(theme::danger()),
                         )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, theme::hairline()))
                         .corner_radius(7)
                         .min_size(egui::vec2(0.0, 30.0));
                         if ui.add(purge).clicked() {
@@ -203,7 +201,7 @@ impl App {
                                 .font(theme::ui(12.5))
                                 .color(theme::accent()),
                         )
-                        .fill(theme::accent_soft())
+                        .fill(theme::lit(ui, theme::accent_soft()))
                         .stroke(Stroke::NONE)
                         .corner_radius(7)
                         .min_size(egui::vec2(0.0, 30.0));

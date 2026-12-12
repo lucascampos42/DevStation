@@ -299,8 +299,6 @@ pub(crate) fn reopen_row(ui: &mut Ui, session: &Session, status: &mut String) {
                 .font(theme::ui(11.5))
                 .color(theme::dim()),
         )
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(6)
         .min_size(egui::vec2(0.0, 26.0));
         if ui.add(copy).clicked() {
@@ -313,7 +311,7 @@ pub(crate) fn reopen_row(ui: &mut Ui, session: &Session, status: &mut String) {
                 .font(theme::ui(11.5))
                 .color(theme::accent()),
         )
-        .fill(theme::accent_soft())
+        .fill(theme::lit(ui, theme::accent_soft()))
         .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.4)))
         .corner_radius(6)
         .min_size(egui::vec2(0.0, 26.0));

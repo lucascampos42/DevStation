@@ -40,6 +40,8 @@ pub struct Settings {
     pub system_titlebar: bool,
     /// Ao fechar a janela: `ask`, `minimize` ou `quit`.
     pub close_action: String,
+    /// Aparência do RGB do PC e se ela volta ao abrir o app.
+    pub rgb: crate::modules::rgb::Saved,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +91,7 @@ impl Default for Settings {
             vm_backup_dir: "~/VMs/backup".to_string(),
             system_titlebar: false,
             close_action: "ask".to_string(),
+            rgb: Default::default(),
         }
     }
 }
@@ -148,6 +151,7 @@ mod tests {
             vm_backup_dir: "/tmp/vms".to_string(),
             system_titlebar: true,
             close_action: "minimize".to_string(),
+            rgb: Default::default(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

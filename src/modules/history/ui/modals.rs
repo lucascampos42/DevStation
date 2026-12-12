@@ -1,7 +1,7 @@
 //! Janelas modais: confirmações de exclusão e ajuda.
 
 use eframe::egui;
-use egui::{Align, Button, Color32, Frame, Label, Layout, Margin, RichText, Stroke};
+use egui::{Align, Button, Frame, Label, Layout, Margin, RichText, Stroke};
 
 use crate::modules::history::app::*;
 use crate::modules::history::sources::{self};
@@ -57,6 +57,7 @@ impl App {
                         .fill(theme::raised())
                         .stroke(Stroke::new(1.0, theme::hairline()))
                         .corner_radius(14)
+                        .shadow(theme::shadow_float())
                         .inner_margin(Margin::same(24)),
                 )
                 .show(&ctx, |ui| {
@@ -107,8 +108,6 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::dim()),
                                 )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, theme::hairline()))
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -122,7 +121,7 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::bg()),
                                 )
-                                .fill(theme::danger())
+                                .fill(theme::lit(ui, theme::danger()))
                                 .stroke(Stroke::NONE)
                                 .corner_radius(7),
                             )
@@ -174,6 +173,7 @@ impl App {
                         .fill(theme::raised())
                         .stroke(Stroke::new(1.0, theme::hairline()))
                         .corner_radius(14)
+                        .shadow(theme::shadow_float())
                         .inner_margin(Margin::same(24)),
                 )
                 .show(&ctx, |ui| {
@@ -210,8 +210,6 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::dim()),
                                 )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, theme::hairline()))
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -225,7 +223,7 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::bg()),
                                 )
-                                .fill(theme::danger())
+                                .fill(theme::lit(ui, theme::danger()))
                                 .stroke(Stroke::NONE)
                                 .corner_radius(7),
                             )
@@ -276,6 +274,7 @@ impl App {
                         .fill(theme::raised())
                         .stroke(Stroke::new(1.0, theme::hairline()))
                         .corner_radius(14)
+                        .shadow(theme::shadow_float())
                         .inner_margin(Margin::same(24)),
                 )
                 .show(&ctx, |ui| {
@@ -309,8 +308,6 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::dim()),
                                 )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, theme::hairline()))
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -324,7 +321,7 @@ impl App {
                                         .font(theme::ui(13.5))
                                         .color(theme::bg()),
                                 )
-                                .fill(theme::danger())
+                                .fill(theme::lit(ui, theme::danger()))
                                 .stroke(Stroke::NONE)
                                 .corner_radius(7),
                             )
@@ -422,6 +419,7 @@ impl App {
                     .fill(theme::raised())
                     .stroke(Stroke::new(1.0, theme::hairline()))
                     .corner_radius(14)
+                    .shadow(theme::shadow_float())
                     .inner_margin(Margin::same(26)),
             )
             .show(ctx, |ui| {

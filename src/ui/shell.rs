@@ -62,7 +62,8 @@ impl App {
                         {
                             self.module = module;
                         }
-                        ui.add_space(6.0);
+                        // Nove módulos e Configurações cabem na altura mínima da janela.
+                        ui.add_space(3.0);
                     }
                     // Configurações no rodapé do menu.
                     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
@@ -128,7 +129,7 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(text)
-                                        .fill(theme::accent_soft())
+                                        .fill(theme::lit(ui, theme::accent_soft()))
                                         .stroke(Stroke::NONE)
                                         .corner_radius(8),
                                 )
@@ -225,14 +226,17 @@ impl App {
                                 .font(theme::mono(11.5))
                                 .color(theme::faint()),
                         );
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new(
-                                "Ctrl+1…7 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
-                            )
-                            .font(theme::mono(11.5))
-                            .color(theme::faint()),
-                        );
+                        // Com o resumo do Monitor, os atalhos só cabem em janela larga.
+                        if ui.available_width() > 460.0 {
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new(
+                                    "Ctrl+1…9 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
+                                )
+                                .font(theme::mono(11.5))
+                                .color(theme::faint()),
+                            );
+                        }
                     });
                 });
                 let rect = ui.max_rect();
@@ -267,6 +271,8 @@ impl App {
                     Module::Monitor => self.monitor.ui(ui),
                     Module::Docker => self.docker.ui(ui),
                     Module::Vms => self.vms.ui(ui),
+                    Module::Keyboard => self.keyboard.ui(ui),
+                    Module::Rgb => self.rgb.ui(ui),
                     Module::System => {
                         system_page(
                             ui,
@@ -280,6 +286,7 @@ impl App {
                     Module::GitHub => self.repos.github.ui(ui),
                     Module::History => self.history.ui(ui),
                 }
+                crate::ui::widgets::edge_shadow(ui.painter(), rect);
             });
     }
 }
@@ -365,6 +372,7 @@ fn palette_trigger(ui: &mut Ui, width: f32) -> Response {
         .stroke(Stroke::new(1.0, theme::hairline()))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(12, 2))
+        .shadow(theme::shadow_card())
         .show(ui, |ui| {
             ui.set_width((width - 24.0).max(120.0));
             ui.horizontal(|ui| {
@@ -631,6 +639,33 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
                 stroke,
             );
         }
+        Module::Keyboard => {
+            // Moldura com teclas e a barra de espaço.
+            let frame = egui::Rect::from_center_size(c, egui::vec2(18.0, 12.0));
+            painter.rect_stroke(frame, 2.0, stroke, StrokeKind::Middle);
+            for dx in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(c + egui::vec2(dx, -2.0), 1.2, color);
+            }
+            painter.line_segment(
+                [c + egui::vec2(-4.0, 2.5), c + egui::vec2(4.0, 2.5)],
+                stroke,
+            );
+        }
+        Module::Rgb => {
+            // Fan: aro, cubo e pás.
+            painter.circle_stroke(c, 8.0, stroke);
+            painter.circle_filled(c, 1.8, color);
+            for i in 0..3 {
+                let a = i as f32 * std::f32::consts::TAU / 3.0;
+                painter.line_segment(
+                    [
+                        c + egui::vec2(a.cos(), a.sin()) * 2.5,
+                        c + egui::vec2((a + 0.7).cos(), (a + 0.7).sin()) * 6.0,
+                    ],
+                    stroke,
+                );
+            }
+        }
         Module::Settings => {
             // Engrenagem: círculo com oito dentes.
             painter.circle_stroke(c, 4.5, stroke);
@@ -705,8 +740,7 @@ fn theme_switch(ui: &mut Ui, preference: &mut egui::ThemePreference) -> bool {
         let behind = if active {
             theme::raised().blend(theme::accent_soft())
         } else if response.hovered() {
-            ui.painter()
-                .rect_filled(rect.shrink(1.0), 7.0, theme::hover());
+            ui.painter().rect_filled(rect, 7.0, theme::hover());
             theme::hover()
         } else {
             theme::raised()

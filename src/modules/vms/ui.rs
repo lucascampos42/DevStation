@@ -1,7 +1,7 @@
 //! Lista de VMs à esquerda; detalhes e ações da selecionada à direita.
 
 use eframe::egui;
-use egui::{Color32, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Frame, Margin, Response, RichText, Sense, Ui, Vec2};
 
 use super::{Action, Pending, Vm, Vms};
 use crate::theme;
@@ -284,8 +284,6 @@ fn button(ui: &mut Ui, label: &str, danger: bool) -> Response {
     };
     ui.add(
         egui::Button::new(RichText::new(label).font(theme::ui(12.5)).color(color))
-            .fill(theme::raised())
-            .stroke(Stroke::new(1.0, theme::hairline()))
             .corner_radius(8)
             .min_size(Vec2::new(0.0, 28.0)),
     )

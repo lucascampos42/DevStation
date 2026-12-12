@@ -1,7 +1,11 @@
 //! Ícone na bandeja (StatusNotifierItem), para reabrir ou sair com a janela
-//! minimizada. No GNOME aparece com a extensão AppIndicator.
+//! fechada. No GNOME aparece com a extensão AppIndicator.
 
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use eframe::egui;
 use ksni::blocking::TrayMethods;
@@ -75,6 +79,39 @@ impl ksni::Tray for DevTray {
     }
 }
 
+/// Um por executável: um binário recompilado abre a própria janela em vez de
+/// chamar a versão antiga que ficou na bandeja.
+fn socket() -> Option<PathBuf> {
+    let inode = std::env::current_exe().ok()?.metadata().ok()?.ino();
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(PathBuf::from(dir).join(format!("devstation-{inode}.sock")))
+}
+
+/// `true` se o app já estava rodando; a janela dele é reaberta.
+pub(crate) fn open_running() -> bool {
+    socket().is_some_and(|path| UnixStream::connect(path).is_ok())
+}
+
+/// Cada conexão é um pedido para abrir a janela.
+fn listen(tx: Sender<Event>, ctx: egui::Context) {
+    let Some(path) = socket() else {
+        return;
+    };
+    // Sobra de uma execução anterior: `open_running` já viu que ninguém atende.
+    let _ = std::fs::remove_file(&path);
+    let Ok(listener) = UnixListener::bind(path) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if stream.is_err() || tx.send(Event::Open).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+
 /// Mantém o ícone vivo enquanto existir; `None` se não houver bandeja.
 pub(crate) struct Tray {
     _handle: ksni::blocking::Handle<DevTray>,
@@ -85,11 +122,12 @@ impl Tray {
     pub(crate) fn spawn(ctx: &egui::Context) -> Option<Self> {
         let (tx, rx) = channel();
         let handle = DevTray {
-            tx,
+            tx: tx.clone(),
             ctx: ctx.clone(),
         }
         .spawn()
         .ok()?;
+        listen(tx, ctx.clone());
         Some(Self {
             _handle: handle,
             rx,
@@ -98,5 +136,10 @@ impl Tray {
 
     pub(crate) fn poll(&self) -> Option<Event> {
         self.rx.try_recv().ok()
+    }
+
+    /// Espera um pouco por uma ordem; serve de ritmo enquanto não há janela.
+    pub(crate) fn wait(&self) -> Option<Event> {
+        self.rx.recv_timeout(Duration::from_secs(1)).ok()
     }
 }

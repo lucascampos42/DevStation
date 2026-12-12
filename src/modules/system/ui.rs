@@ -46,7 +46,7 @@ impl System {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui
-                        .add(action_button("Verificar de novo", false))
+                        .add(action_button(ui, "Verificar de novo", false))
                         .on_hover_text("Consulta novamente se há atualizações disponíveis")
                         .clicked()
                     {
@@ -54,7 +54,7 @@ impl System {
                     }
                     ui.add_space(4.0);
                     if ui
-                        .add(action_button("Atualizar pacotes", true))
+                        .add(action_button(ui, "Atualizar pacotes", true))
                         .on_hover_text("Atualiza todos os pacotes do sistema (pede senha administrativa)\npkexec pacman -Syu")
                         .clicked()
                     {
@@ -63,7 +63,7 @@ impl System {
                     if let Some(helper) = info.aur_helper {
                         ui.add_space(4.0);
                         if ui
-                            .add(action_button("Atualizar AUR", false))
+                            .add(action_button(ui, "Atualizar AUR", false))
                             .on_hover_text(format!(
                                 "Abre um terminal com {helper} -Sua: compila e instala as versões novas do AUR"
                             ))
@@ -74,7 +74,7 @@ impl System {
                     }
                     ui.add_space(4.0);
                     if ui
-                        .add(action_button("Atualizar flatpak", false))
+                        .add(action_button(ui, "Atualizar flatpak", false))
                         .on_hover_text("Atualiza todos os aplicativos Flatpak instalados\nflatpak update")
                         .clicked()
                     {
@@ -218,7 +218,7 @@ impl System {
                             if ui
                                 .add_enabled(
                                     info.cache_bytes > 0,
-                                    action_button("Limpar cache do pacman", true),
+                                    action_button(ui, "Limpar cache do pacman", true),
                                 )
                                 .clicked()
                             {
@@ -231,7 +231,7 @@ impl System {
                                 format!("Remover {} órfãos", orphans.len())
                             };
                             if ui
-                                .add_enabled(!orphans.is_empty(), action_button(&label, true))
+                                .add_enabled(!orphans.is_empty(), action_button(ui, &label, true))
                                 .on_hover_text(if orphans.is_empty() {
                                     "Nenhum pacote órfão".to_string()
                                 } else {
@@ -244,7 +244,7 @@ impl System {
                             if ui
                                 .add_enabled(
                                     !info.journal_usage.is_empty(),
-                                    action_button("Reduzir journal", true),
+                                    action_button(ui, "Reduzir journal", true),
                                 )
                                 .clicked()
                             {
@@ -285,18 +285,18 @@ impl System {
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.add(action_button("Atualizar logs", false)).clicked() {
+                    if ui.add(action_button(ui, "Atualizar logs", false)).clicked() {
                         self.refresh_logs();
                     }
                     let has_entries = !state.entries.is_empty();
                     if ui
-                        .add_enabled(has_entries, action_button("Copiar", false))
+                        .add_enabled(has_entries, action_button(ui, "Copiar", false))
                         .clicked()
                     {
                         ui.ctx().copy_text(state.entries.join("\n"));
                     }
                     if ui
-                        .add_enabled(has_entries, action_button("Limpar", false))
+                        .add_enabled(has_entries, action_button(ui, "Limpar", false))
                         .on_hover_text("Esconde os erros já vistos; só os novos aparecem. O journal não é apagado.")
                         .clicked()
                     {
@@ -364,18 +364,21 @@ impl System {
     }
 }
 
-fn action_button(label: &str, danger: bool) -> egui::Button<'static> {
+fn action_button(ui: &Ui, label: &str, danger: bool) -> egui::Button<'static> {
     let color = if danger {
         theme::danger()
     } else {
         theme::text()
     };
     egui::Button::new(RichText::new(label).font(theme::ui(12.5)).color(color))
-        .fill(if danger {
-            theme::danger().gamma_multiply(0.14)
-        } else {
-            theme::raised()
-        })
+        .fill(theme::lit(
+            ui,
+            if danger {
+                theme::danger().gamma_multiply(0.14)
+            } else {
+                theme::raised()
+            },
+        ))
         .stroke(Stroke::new(
             1.0,
             if danger {

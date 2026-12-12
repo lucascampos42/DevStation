@@ -265,8 +265,7 @@ pub(crate) fn theme_switch(ui: &mut Ui, preference: &mut egui::ThemePreference) 
         let behind = if active {
             theme::raised().blend(theme::accent_soft())
         } else if response.hovered() {
-            ui.painter()
-                .rect_filled(rect.shrink(1.0), 7.0, theme::hover());
+            ui.painter().rect_filled(rect, 7.0, theme::hover());
             theme::hover()
         } else {
             theme::raised()

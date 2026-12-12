@@ -1,7 +1,7 @@
 //! Lista de apps com a placa de cada um.
 
 use eframe::egui;
-use egui::{Frame, Label, Margin, RichText, Stroke, Ui};
+use egui::{Frame, Label, Margin, RichText, Ui};
 
 use super::Gpu;
 use crate::theme;
@@ -131,8 +131,6 @@ impl Gpu {
                                                 .font(theme::ui(12.0))
                                                 .color(theme::text()),
                                         )
-                                        .fill(theme::raised())
-                                        .stroke(Stroke::new(1.0, theme::hairline()))
                                         .corner_radius(7),
                                     )
                                     .clicked()

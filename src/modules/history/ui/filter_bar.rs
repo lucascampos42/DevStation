@@ -37,7 +37,7 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> Response {
                     .font(theme::ui(12.0))
                     .color(fg),
             )
-            .fill(fill)
+            .fill(theme::lit(ui, fill))
             .stroke(stroke)
             .corner_radius(20)
             .min_size(egui::vec2(0.0, 26.0)),
@@ -316,7 +316,6 @@ fn removable(ui: &mut Ui, text: &str) -> bool {
                 .font(theme::ui(11.5))
                 .color(theme::dim()),
         )
-        .fill(theme::raised())
         .stroke(Stroke::NONE)
         .corner_radius(6)
         .min_size(egui::vec2(0.0, 22.0)),

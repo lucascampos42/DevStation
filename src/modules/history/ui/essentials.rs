@@ -351,7 +351,7 @@ fn command_block(ui: &mut Ui, command: &str) -> bool {
                             .font(theme::ui(12.0))
                             .color(theme::accent()),
                     )
-                    .fill(theme::accent_soft())
+                    .fill(theme::lit(ui, theme::accent_soft()))
                     .stroke(Stroke::NONE)
                     .corner_radius(6)
                     .min_size(egui::vec2(0.0, 28.0));

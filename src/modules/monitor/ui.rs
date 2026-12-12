@@ -67,21 +67,26 @@ impl Monitor {
 
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
                         // Portas vêm do `ss`: fora do Linux o cartão não existe.
+                        let mut kill = None;
                         if cfg!(target_os = "linux") {
                             let half = ((total - GAP) / 2.0).floor();
                             ui.horizontal_top(|ui| {
                                 procs_card(ui, half, ROW_H, &snap, &mut self.show_procs);
                                 ui.add_space(GAP - ui.spacing().item_spacing.x);
-                                ports_card(
+                                kill = ports_card(
                                     ui,
                                     total - GAP - half,
                                     ROW_H,
                                     &snap,
                                     &mut self.show_ports,
+                                    self.confirm_kill,
                                 );
                             });
                         } else {
                             procs_card(ui, total, ROW_H, &snap, &mut self.show_procs);
+                        }
+                        if let Some(pid) = kill {
+                            self.apply_kill(pid);
                         }
 
                         if self.show_procs || self.show_ports {
@@ -106,12 +111,7 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
                 .stroke(Stroke::new(1.0, theme::hairline()))
                 .corner_radius(16)
                 .inner_margin(Margin::same(16))
-                .shadow(egui::Shadow {
-                    offset: [0, 4],
-                    blur: 16,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if theme::is_light() { 14 } else { 60 }),
-                })
+                .shadow(theme::shadow_card())
                 .show(ui, |ui| {
                     ui.set_width((width - 32.0).max(40.0));
                     ui.set_height((height - 34.0).max(20.0));
@@ -172,7 +172,7 @@ fn pill(ui: &mut Ui, label: &str) -> egui::Response {
 fn pill_colored(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(label).font(theme::ui(11.5)).color(fg))
-            .fill(bg)
+            .fill(theme::lit(ui, bg))
             .stroke(Stroke::NONE)
             .corner_radius(7)
             .small(),
@@ -303,19 +303,24 @@ impl Monitor {
             );
         }
         if let Some(pid) = target {
-            if self.confirm_kill == Some(pid) {
-                self.confirm_kill = None;
-                self.kill_msg = Some(match crate::proc::terminate(pid) {
-                    Ok(_) => format!("Pedido de encerramento enviado ao PID {pid}"),
-                    Err(err) => format!("Falha ao encerrar {pid}: {err}"),
-                });
-            } else {
-                self.confirm_kill = Some(pid);
-            }
+            self.apply_kill(pid);
         }
         if !self.show_procs && !self.show_ports {
             self.confirm_kill = None;
             self.kill_msg = None;
+        }
+    }
+
+    /// Primeiro clique arma o PID; o segundo encerra.
+    fn apply_kill(&mut self, pid: u32) {
+        if self.confirm_kill == Some(pid) {
+            self.confirm_kill = None;
+            self.kill_msg = Some(match crate::proc::terminate(pid) {
+                Ok(_) => format!("Pedido de encerramento enviado ao PID {pid}"),
+                Err(err) => format!("Falha ao encerrar {pid}: {err}"),
+            });
+        } else {
+            self.confirm_kill = Some(pid);
         }
     }
 }
@@ -620,7 +625,7 @@ fn temp_color(temp: f32) -> Color32 {
     if temp >= 85.0 {
         theme::danger()
     } else if temp >= 70.0 {
-        theme::accent()
+        theme::warn()
     } else {
         theme::dim()
     }
@@ -691,7 +696,7 @@ fn cpu_card(
                             .font(theme::ui(11.5))
                             .color(theme::accent()),
                     )
-                    .fill(theme::accent_soft())
+                    .fill(theme::lit(ui, theme::accent_soft()))
                     .stroke(Stroke::NONE)
                     .corner_radius(7)
                     .small(),
@@ -930,7 +935,7 @@ fn nav(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).font(theme::ui(14.0)).color(color))
-            .fill(Color32::TRANSPARENT)
+            .fill(theme::lit(ui, Color32::TRANSPARENT))
             .stroke(Stroke::NONE)
             .min_size(egui::vec2(20.0, 18.0)),
     )
@@ -1020,7 +1025,15 @@ fn cores_window(ctx: &egui::Context, snap: &Snapshot, open: &mut bool) {
         });
 }
 
-fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut bool) {
+fn ports_card(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    snap: &Snapshot,
+    open: &mut bool,
+    confirm: Option<u32>,
+) -> Option<u32> {
+    let mut target = None;
     card(ui, width, height, |ui| {
         head_more(
             ui,
@@ -1040,22 +1053,26 @@ fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
             return;
         }
         // Endereço fica com o espaço livre; processo tem teto e corta com "…".
-        let (port_w, proto_w) = (52.0, 44.0);
-        let avail = ui.available_width() - port_w - proto_w - LIST_SPACING[0] * 3.0;
-        let process_w = (avail * 0.4).clamp(70.0, 170.0);
-        let address_w = (avail - process_w).max(60.0);
+        let (port_w, proto_w, action_w) = (52.0, 44.0, 58.0);
+        let avail = ui.available_width() - port_w - proto_w - action_w - LIST_SPACING[0] * 4.0;
+        let process_w = (avail * 0.4).clamp(60.0, 150.0);
+        let address_w = (avail - process_w).max(50.0);
         let widths = [port_w, proto_w, address_w, process_w];
         egui::Grid::new("monitor-ports")
-            .num_columns(4)
+            .num_columns(5)
             .striped(true)
             .spacing(LIST_SPACING)
             .min_row_height(LIST_ROW_H)
             .show(ui, |ui| {
-                for (i, title) in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO"]
+                for (i, title) in ["PORTA", "PROTO", "ENDEREÇO", "PROCESSO", ""]
                     .into_iter()
                     .enumerate()
                 {
-                    cell(ui, widths[i], false, header(title));
+                    if i < widths.len() {
+                        cell(ui, widths[i], false, header(title));
+                    } else {
+                        cell(ui, action_w, false, header(title));
+                    }
                 }
                 ui.end_row();
                 for port in snap.ports.iter().take(LIST_ROWS) {
@@ -1080,10 +1097,21 @@ fn ports_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
                         mono(port.address.clone(), theme::faint()),
                     );
                     cell(ui, process_w, false, mono(process, theme::dim()));
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(action_w, LIST_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(action_w);
+                            if port.pid > 0 && kill_button(ui, port.pid, confirm, "Liberar") {
+                                target = Some(port.pid);
+                            }
+                        },
+                    );
                     ui.end_row();
                 }
             });
     });
+    target
 }
 
 struct PhysicalDisk {
@@ -1519,7 +1547,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        for card_fn in [procs_card, ports_card] {
+        let cards: [fn(&mut Ui, f32, f32, &Snapshot, &mut bool); 2] =
+            [procs_card, |ui, width, height, snap, open| {
+                ports_card(ui, width, height, snap, open, None);
+            }];
+        for card_fn in cards {
             let mut width = 0.0;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 width = ui

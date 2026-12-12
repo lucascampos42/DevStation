@@ -27,6 +27,8 @@ um módulo, com a mesma interface nativa, leve e sem Electron.
 | **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs (com status de CI), execuções recentes do GitHub Actions, issues abertas e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
 | **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), avisos do Monitor e do GitHub (PRs, issues e falhas de CI) |
 | **Máquinas virtuais** | QEMU/KVM via libvirt (`virsh`, as mesmas VMs do virt-manager): lista com estado, detalhes (vCPUs, memória, IP, discos), ligar, desligar, reiniciar, desligar à força, abrir a tela e backup a frio (XML + discos) |
+| **Teclado** | Teclado magnético, só no Linux: ponto de atuação e rapid trigger, função e cor de cada tecla, e efeitos de iluminação. Modelo testado: Redragon K686 ABNT2 por cabo (`2e3c:c365`) |
+| **RGB do PC** | Placa-mãe e suas portas, memória e GPU via [OpenRGB](https://openrgb.org) (precisa estar instalado): um efeito no PC inteiro ou, em cada dispositivo, efeito, brilho, velocidade e cor LED por LED; pode reaplicar o último visual ao abrir. As peças achadas ficam salvas para a próxima abertura e podem ser renomeadas. Cobre Gigabyte, ASUS, Corsair, MSI e o que mais o OpenRGB reconhecer |
 | **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
 
 O monitor amostra o sistema uma vez por segundo numa thread própria. Docker,
@@ -38,7 +40,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 ### Atalhos
 
-- `Ctrl+1` … `Ctrl+7`: abre Monitor, Repositórios, GitHub, Docker, Máquinas virtuais, Histórico de IA ou Sistema
+- `Ctrl+1` … `Ctrl+9`: abre Monitor, Repositórios, GitHub, Docker, Máquinas virtuais, Histórico de IA, Sistema, Teclado ou RGB do PC
 - `Ctrl+K`: busca global de módulo, repositório, container ou conversa
 - `Ctrl+,`: abre Configurações (editor padrão, notificações)
 - `Ctrl+R`: relê os dados do módulo aberto

@@ -48,6 +48,7 @@ pub(crate) fn show(
                 .fill(theme::raised())
                 .stroke(Stroke::new(1.0, theme::hairline()))
                 .corner_radius(14)
+                .shadow(theme::shadow_float())
                 .inner_margin(Margin::same(14)),
         )
         .show(ctx, |ui| {

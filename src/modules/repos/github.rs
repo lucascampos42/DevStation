@@ -576,7 +576,7 @@ impl GitHub {
                                         .font(theme::ui(12.5))
                                         .color(theme::accent()),
                                 )
-                                .fill(theme::accent_soft())
+                                .fill(theme::lit(ui, theme::accent_soft()))
                                 .stroke(egui::Stroke::NONE)
                                 .corner_radius(8),
                             )
@@ -742,7 +742,7 @@ impl GitHub {
                                                     .font(theme::ui(12.5))
                                                     .color(fg),
                                             )
-                                            .fill(bg)
+                                            .fill(theme::lit(ui, bg))
                                             .corner_radius(8),
                                         )
                                         .on_hover_text("Avisar no sistema sobre PRs e issues novos")
@@ -1055,6 +1055,7 @@ fn item(
         .stroke(egui::Stroke::new(1.0, theme::hairline()))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(12, 8))
+        .shadow(theme::shadow_card())
         .show(ui, |ui| {
             // Texto selecionável engoliria o clique que abre o PR/issue.
             ui.style_mut().interaction.selectable_labels = false;

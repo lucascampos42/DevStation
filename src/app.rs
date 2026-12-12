@@ -23,13 +23,16 @@ pub(crate) enum Module {
     GitHub,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Vms,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Keyboard,
+    Rgb,
     History,
     /// Fica no rodapé do menu, fora de `ALL`.
     Settings,
 }
 
 impl Module {
-    /// Sistema (pacman, flatpak, journal, systemd) e VMs (libvirt) só existem no Linux.
+    /// Sistema (pacman, flatpak, journal, systemd), VMs (libvirt) e Teclado (hidraw) só existem no Linux.
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
@@ -39,6 +42,8 @@ impl Module {
         Module::Vms,
         Module::History,
         Module::System,
+        Module::Keyboard,
+        Module::Rgb,
     ];
     #[cfg(not(target_os = "linux"))]
     pub(crate) const ALL: &[Module] = &[
@@ -47,6 +52,7 @@ impl Module {
         Module::GitHub,
         Module::Docker,
         Module::History,
+        Module::Rgb,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -55,6 +61,8 @@ impl Module {
             Module::Docker => "Docker",
             Module::Vms => "Máquinas virtuais",
             Module::System => "Sistema",
+            Module::Keyboard => "Teclado",
+            Module::Rgb => "RGB do PC",
             Module::Repos => "Repositórios",
             Module::GitHub => "GitHub",
             Module::History => "Histórico de IA",
@@ -68,6 +76,8 @@ impl Module {
             Module::Docker => "Containers, imagens, volumes e logs",
             Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
             Module::System => "Atualizações, pacotes, ferramentas e GPU",
+            Module::Keyboard => "Atuação, função e cor das teclas",
+            Module::Rgb => "Placa-mãe, memória e GPU via OpenRGB",
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
             Module::History => "Conversas com agentes de código",
@@ -81,6 +91,8 @@ impl Module {
             Module::Docker => "docker",
             Module::Vms => "vms",
             Module::System => "system",
+            Module::Keyboard => "keyboard",
+            Module::Rgb => "rgb",
             Module::Repos => "repos",
             Module::GitHub => "github",
             Module::History => "history",
@@ -111,6 +123,8 @@ pub(crate) struct App {
     pub(crate) tools: Tools,
     pub(crate) system: System,
     pub(crate) gpu: crate::modules::gpu::Gpu,
+    pub(crate) keyboard: crate::modules::keyboard::Keyboard,
+    pub(crate) rgb: crate::modules::rgb::Rgb,
     pub(crate) history: History,
     pub(crate) rail_expanded: bool,
     pub(crate) system_tab: usize,
@@ -134,6 +148,9 @@ pub(crate) struct App {
     close_remember: bool,
     /// Fechar de verdade, sem perguntar de novo.
     quitting: bool,
+    /// Fechando a janela para ficar só na bandeja.
+    hidden: bool,
+    textures: Textures,
     #[cfg(target_os = "linux")]
     tray: Option<crate::tray::Tray>,
 }
@@ -169,6 +186,8 @@ impl App {
             tools,
             system,
             gpu: crate::modules::gpu::Gpu::default(),
+            keyboard: crate::modules::keyboard::Keyboard::new(ctx.clone()),
+            rgb: crate::modules::rgb::Rgb::new(ctx.clone(), settings.rgb.clone()),
             history,
             rail_expanded,
             system_tab: 0,
@@ -185,6 +204,8 @@ impl App {
             close_prompt: false,
             close_remember: false,
             quitting: false,
+            hidden: false,
+            textures: Textures::default(),
             #[cfg(target_os = "linux")]
             // Testes não registram ícone de verdade no D-Bus.
             tray: if cfg!(test) { None } else { crate::tray::Tray::spawn(&ctx) },
@@ -229,6 +250,7 @@ impl App {
             vm_backup_dir: self.vms.backup_dir.clone(),
             system_titlebar: self.system_titlebar,
             close_action: self.close_action.clone(),
+            rgb: self.rgb.saved.clone(),
         }
     }
 
@@ -250,13 +272,13 @@ impl App {
 }
 
 impl App {
-    /// Ctrl+1..6 abre um módulo; Ctrl+R relê o que o módulo mostra.
+    /// Ctrl+1..9 abre um módulo; Ctrl+R relê o que o módulo mostra.
     fn shortcuts(&mut self) {
         let command = self.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
         if !command {
             return;
         }
-        const DIGITS: [egui::Key; 7] = [
+        const DIGITS: [egui::Key; 9] = [
             egui::Key::Num1,
             egui::Key::Num2,
             egui::Key::Num3,
@@ -264,6 +286,8 @@ impl App {
             egui::Key::Num5,
             egui::Key::Num6,
             egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
         ];
         if let Some(module) = DIGITS
             .iter()
@@ -282,6 +306,8 @@ impl App {
                 Module::Monitor | Module::Settings => {}
                 Module::Docker => self.docker.refresh(),
                 Module::Vms => self.vms.refresh(),
+                Module::Keyboard => self.keyboard.refresh(),
+                Module::Rgb => self.rgb.refresh(),
                 Module::System => {
                     self.system.refresh();
                     self.system.refresh_logs();
@@ -319,10 +345,22 @@ impl eframe::App for App {
             crate::ui::window::resize_edges(&self.ctx);
         }
         self.palette();
+        self.close_prompt();
+        crate::ui::widgets::click_ripple(&self.ctx);
+    }
+
+    /// Roda também com a janela minimizada ou coberta, quando `ui` não roda.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.watch_tray();
         self.watch_close();
         self.watch_alerts();
         self.watch_update();
-        crate::ui::widgets::click_ripple(&self.ctx);
+        self.rgb.restore();
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        self.textures.track(&mut output.textures_delta);
     }
 }
 
@@ -403,10 +441,9 @@ impl App {
         }
     }
 
-    /// Fechar a janela pergunta, minimiza ou sai, conforme a preferência. A
-    /// bandeja reabre (restaura a janela) ou sai de vez.
-    fn watch_close(&mut self) {
-        #[cfg(target_os = "linux")]
+    /// Ordens da bandeja: reabre (restaura a janela) ou sai de vez.
+    #[cfg(target_os = "linux")]
+    fn watch_tray(&mut self) {
         while let Some(event) = self.tray.as_ref().and_then(crate::tray::Tray::poll) {
             match event {
                 crate::tray::Event::Open => {
@@ -417,29 +454,40 @@ impl App {
                 crate::tray::Event::Quit => self.quit(),
             }
         }
+    }
 
-        if self.ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            match self.close_action.as_str() {
-                "quit" => self.quitting = true,
-                "minimize" => self.minimize(),
-                _ => {
-                    self.ctx
-                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    self.close_prompt = true;
-                }
+    /// Fechar a janela pergunta, vai para a bandeja ou sai, conforme a preferência.
+    fn watch_close(&mut self) {
+        if !self.ctx.input(|i| i.viewport().close_requested()) || self.quitting || self.hidden {
+            return;
+        }
+        match self.close_action.as_str() {
+            "quit" => self.quitting = true,
+            // A janela já está fechando: basta marcar que o app continua.
+            "minimize" if self.has_tray() => self.hide(),
+            "minimize" => self.minimize(),
+            _ => {
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close_prompt = true;
             }
         }
+    }
+
+    fn close_prompt(&mut self) {
         if !self.close_prompt {
             return;
         }
 
+        let tray = self.has_tray();
+        let keep = self.keep_label();
         let mut decision: Option<&str> = None;
         egui::Modal::new(egui::Id::unique("close-prompt"))
             .frame(
                 egui::Frame::new()
                     .fill(theme::raised())
                     .stroke(egui::Stroke::new(1.0, theme::hairline()))
-                    .corner_radius(14)
+                    .corner_radius(14).shadow(theme::shadow_float())
                     .inner_margin(egui::Margin::same(24)),
             )
             .show(&self.ctx, |ui| {
@@ -452,7 +500,11 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(
                     egui::RichText::new(
-                        "Minimizado, ele continua rodando: alertas do Monitor e avisos do GitHub seguem chegando, e o ícone da bandeja reabre a janela.",
+                        if tray {
+                            "Na bandeja, ele some da barra e continua rodando: alertas do Monitor e avisos do GitHub seguem chegando, e o ícone reabre a janela."
+                        } else {
+                            "Minimizado, ele continua rodando: alertas do Monitor e avisos do GitHub seguem chegando."
+                        },
                     )
                     .font(theme::ui(13.0))
                     .color(theme::dim()),
@@ -461,7 +513,7 @@ impl App {
                 ui.checkbox(&mut self.close_remember, "Lembrar minha escolha");
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Minimizar").clicked() {
+                    if ui.button(keep).clicked() {
                         decision = Some("minimize");
                     }
                     if ui.button("Fechar").clicked() {
@@ -481,6 +533,10 @@ impl App {
             self.close_action = decision.to_string();
         }
         match decision {
+            "minimize" if tray => {
+                self.hide();
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             "minimize" => self.minimize(),
             "quit" => self.quit(),
             _ => {}
@@ -496,12 +552,62 @@ impl App {
 
     fn quit(&mut self) {
         self.quitting = true;
-        // Grava agora: o salvamento atrasado não roda depois que a janela some.
+        self.save_now();
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// O salvamento atrasado não roda depois que a janela some.
+    fn save_now(&mut self) {
         let current = self.snapshot();
         if current != self.saved && current.save().is_ok() {
             self.saved = current;
         }
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn hide(&mut self) {
+        self.hidden = true;
+        self.save_now();
+    }
+
+    fn has_tray(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.tray.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Sem bandeja não há por onde reabrir, então a janela só minimiza.
+    pub(crate) fn keep_label(&self) -> &'static str {
+        if self.has_tray() {
+            "Manter na bandeja"
+        } else {
+            "Minimizar"
+        }
+    }
+
+    /// Com a janela encerrada, segue avisando até a bandeja mandar reabrir
+    /// (`true`) ou sair.
+    pub(crate) fn wait_in_tray(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        while self.hidden {
+            match self.tray.as_ref().and_then(crate::tray::Tray::wait) {
+                Some(crate::tray::Event::Open) => {
+                    self.hidden = false;
+                    self.opened_decorated = self.system_titlebar;
+                    self.textures.resend = true;
+                    return true;
+                }
+                Some(crate::tray::Event::Quit) => {
+                    self.save_now();
+                    return false;
+                }
+                None => {
+                    self.watch_alerts();
+                    self.watch_update();
+                }
+            }
+        }
+        false
     }
 
     /// Como a janela foi aberta: a troca de barra só vale ao reabrir.
@@ -512,6 +618,48 @@ impl App {
     fn watch_alerts(&mut self) {
         if let Some(snap) = self.monitor.snapshot() {
             self.alerts.check(&snap);
+        }
+    }
+}
+
+/// Cópia das texturas que o egui já mandou. Ele só envia cada uma uma vez, e a
+/// janela recriada ao sair da bandeja começa sem nenhuma.
+#[derive(Default)]
+struct Textures {
+    whole: std::collections::HashMap<egui::TextureId, egui::epaint::ImageDelta>,
+    resend: bool,
+}
+
+impl Textures {
+    fn track(&mut self, delta: &mut egui::TexturesDelta) {
+        use egui::epaint::ImageData;
+        for (id, changes) in &delta.set {
+            for change in changes {
+                let Some([x, y]) = change.pos else {
+                    self.whole.insert(*id, change.clone());
+                    continue;
+                };
+                let Some(whole) = self.whole.get_mut(id) else {
+                    continue;
+                };
+                let (ImageData::Color(whole), ImageData::Color(patch)) =
+                    (&mut whole.image, &change.image);
+                let whole = std::sync::Arc::make_mut(whole);
+                let [width, height] = patch.resolution();
+                for row in 0..height {
+                    let to = (y + row) * whole.resolution()[0] + x;
+                    whole.pixels_mut()[to..to + width]
+                        .copy_from_slice(&patch.pixels()[row * width..(row + 1) * width]);
+                }
+            }
+        }
+        if std::mem::take(&mut self.resend) {
+            for (id, whole) in &self.whole {
+                delta.push(*id, whole.clone());
+            }
+        }
+        for id in &delta.free {
+            self.whole.remove(id);
         }
     }
 }
@@ -527,6 +675,38 @@ pub(crate) fn theme_preference(key: &str) -> egui::ThemePreference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_window_gets_whole_textures() {
+        use egui::epaint::{ImageData, ImageDelta};
+        let id = egui::TextureId::Managed(0);
+        let image = |size, color| egui::ColorImage::filled(size, color);
+        let options = egui::TextureOptions::LINEAR;
+        let (black, white) = (egui::Color32::BLACK, egui::Color32::WHITE);
+        let mut textures = Textures::default();
+        let mut delta = egui::TexturesDelta::default();
+        delta.push(id, ImageDelta::full(image([3, 3], black), options));
+        textures.track(&mut delta);
+        delta.clear();
+        delta.push(
+            id,
+            ImageDelta::partial([1, 1], image([2, 1], white), options),
+        );
+        textures.track(&mut delta);
+
+        textures.resend = true;
+        delta.clear();
+        textures.track(&mut delta);
+        let sent = &delta.set[&id][0];
+        let ImageData::Color(sent_image) = &sent.image;
+        assert!(sent.pos.is_none());
+        let lit: Vec<usize> = (0..9)
+            .filter(|i| sent_image.pixels()[*i] == white)
+            .collect();
+        assert_eq!(lit, [4, 5]);
+        assert!(!textures.resend);
+        delta.clear();
+    }
 
     /// Desenha cada módulo numa janela simulada, sem abrir janela de verdade.
     /// Pega pânico de layout e texto que não cabe sem precisar de captura de tela.

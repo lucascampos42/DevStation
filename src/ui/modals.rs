@@ -1,7 +1,7 @@
 //! Janelas modais compartilhadas pelos módulos.
 
 use eframe::egui;
-use egui::{Button, Color32, Frame, Margin, RichText, Stroke};
+use egui::{Button, Frame, Margin, RichText, Stroke};
 
 use crate::theme;
 
@@ -22,6 +22,7 @@ pub(crate) fn confirm(ctx: &egui::Context, request: &ConfirmRequest) -> Option<b
                 .fill(theme::raised())
                 .stroke(Stroke::new(1.0, theme::hairline()))
                 .corner_radius(14)
+                .shadow(theme::shadow_float())
                 .inner_margin(Margin::same(24)),
         )
         .show(ctx, |ui| {
@@ -46,8 +47,6 @@ pub(crate) fn confirm(ctx: &egui::Context, request: &ConfirmRequest) -> Option<b
                                 .font(theme::ui(13.5))
                                 .color(theme::dim()),
                         )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, theme::hairline()))
                         .corner_radius(7),
                     )
                     .clicked()
@@ -66,7 +65,7 @@ pub(crate) fn confirm(ctx: &egui::Context, request: &ConfirmRequest) -> Option<b
                                 .font(theme::ui(13.5))
                                 .color(theme::bg()),
                         )
-                        .fill(color)
+                        .fill(theme::lit(ui, color))
                         .stroke(Stroke::NONE)
                         .corner_radius(7),
                     )

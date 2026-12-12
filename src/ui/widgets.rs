@@ -76,11 +76,14 @@ pub(crate) fn tabs(ui: &mut Ui, labels: &[&str], current: &mut usize) {
                     theme::faint()
                 });
             let button = egui::Button::new(text)
-                .fill(if active {
-                    theme::hover()
-                } else {
-                    Color32::TRANSPARENT
-                })
+                .fill(theme::lit(
+                    ui,
+                    if active {
+                        theme::hover()
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                ))
                 .stroke(Stroke::NONE)
                 .corner_radius(7)
                 .min_size(egui::vec2(0.0, 28.0))
@@ -91,6 +94,115 @@ pub(crate) fn tabs(ui: &mut Ui, labels: &[&str], current: &mut usize) {
         }
     });
     ui.add_space(6.0);
+}
+
+pub(crate) fn glow(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    blur: u8,
+    color: Color32,
+) {
+    let shadow = egui::Shadow {
+        offset: [0, 0],
+        blur,
+        spread: 1,
+        color,
+    };
+    painter.add(shadow.as_shape(rect, radius));
+}
+
+/// Sombra que o cabeçalho e o menu lançam sobre o conteúdo.
+pub(crate) fn edge_shadow(painter: &egui::Painter, rect: egui::Rect) {
+    const REACH: f32 = 14.0;
+    let (dark, clear) = (theme::shadow_color(0x16, 120), Color32::TRANSPARENT);
+    let (a, b) = (rect.left_top(), rect.right_top());
+    let c = rect.left_bottom();
+    for [from, to, inward] in [
+        [a, b, a + egui::vec2(0.0, REACH)],
+        [a, c, a + egui::vec2(REACH, 0.0)],
+    ] {
+        let depth = inward - a;
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(from, dark);
+        mesh.colored_vertex(to, dark);
+        mesh.colored_vertex(to + depth, clear);
+        mesh.colored_vertex(from + depth, clear);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(mesh);
+    }
+}
+
+/// Cantoneiras na cor de destaque.
+pub(crate) fn brackets(painter: &egui::Painter, rect: egui::Rect) {
+    const ARM: f32 = 12.0;
+    let stroke = Stroke::new(1.5, theme::accent().gamma_multiply(0.8));
+    for (corner, dx, dy) in [
+        (rect.left_top(), 1.0, 1.0),
+        (rect.right_top(), -1.0, 1.0),
+        (rect.left_bottom(), 1.0, -1.0),
+        (rect.right_bottom(), -1.0, -1.0),
+    ] {
+        painter.line(
+            vec![
+                corner + egui::vec2(ARM * dx, 0.0),
+                corner,
+                corner + egui::vec2(0.0, ARM * dy),
+            ],
+            stroke,
+        );
+    }
+}
+
+/// Painel com cantoneiras e controles na cor de destaque.
+pub(crate) fn hud_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let shown = egui::Frame::new()
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::same(20))
+        .shadow(theme::shadow_card())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // Trilho preenchido na cor de destaque até o valor.
+            ui.visuals_mut().slider_trailing_fill = true;
+            ui.visuals_mut().selection.bg_fill = theme::accent();
+            ui.visuals_mut().selection.stroke.color = theme::bg();
+            add(ui)
+        });
+    brackets(ui.painter(), shown.response.rect.shrink(5.0));
+    shown.inner
+}
+
+pub(crate) fn outlined(text: &str) -> egui::Button<'_> {
+    egui::Button::new(
+        RichText::new(text)
+            .font(theme::ui(12.5))
+            .color(theme::text()),
+    )
+    .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.4)))
+    .corner_radius(8)
+    .min_size(egui::vec2(0.0, 30.0))
+}
+
+pub(crate) fn primary(ui: &mut Ui, enabled: bool, text: &str) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).font(theme::ui(13.0)).color(theme::bg()))
+            .fill(theme::lit(ui, theme::accent()))
+            .corner_radius(8)
+            .min_size(egui::vec2(0.0, 32.0)),
+    )
+    .clicked()
+}
+
+pub(crate) fn hint(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::ui(12.5))
+            .color(theme::dim()),
+    );
 }
 
 /// Onda curta no ponto do clique, em qualquer elemento clicável (os que mostram
@@ -133,4 +245,68 @@ pub(crate) fn click_ripple(ctx: &egui::Context) {
     painter.circle_filled(pos, 4.0 + 14.0 * ease, color.gamma_multiply(0.5));
     painter.circle_stroke(pos, 4.0 + 18.0 * ease, Stroke::new(1.5, color));
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Passar o ponteiro ou apertar muda a cor, nunca o tamanho nem o lugar.
+    #[test]
+    fn hover_changes_color_but_not_size() {
+        type Make = fn(&mut Ui) -> egui::Response;
+        let cases: [(&str, Make); 5] = [
+            ("comum", |ui| ui.button("Aplicar")),
+            ("contorno", |ui| ui.add(outlined("Aplicar"))),
+            ("sem borda", |ui| {
+                let fill = theme::lit(ui, theme::accent_soft());
+                ui.add(egui::Button::new("Aplicar").fill(fill).stroke(Stroke::NONE))
+            }),
+            ("campo", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut String::from("texto")))
+            }),
+            ("lista", |ui| {
+                egui::ComboBox::from_id_salt("lista")
+                    .selected_text("Fixo")
+                    .show_ui(ui, |_| {})
+                    .response
+            }),
+        ];
+        for light in [false, true] {
+            for (name, make) in cases {
+                let ctx = egui::Context::default();
+                theme::apply_palette(&ctx, light);
+                let frame = |events: Vec<egui::Event>| {
+                    let input = egui::RawInput {
+                        events,
+                        ..Default::default()
+                    };
+                    let mut seen = None;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        let response = make(ui);
+                        // O que vem depois também não pode se mexer.
+                        seen = Some((response.rect, ui.next_widget_position()));
+                    });
+                    output.textures_delta.clear();
+                    (seen.unwrap(), format!("{:?}", output.shapes))
+                };
+                frame(Vec::new());
+                let (still, before) = frame(Vec::new());
+                let at = still.0.center();
+                frame(vec![egui::Event::PointerMoved(at)]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let (hovered, after) = frame(Vec::new());
+                assert_eq!(still, hovered, "{name}");
+                assert_ne!(before, after, "{name} não reagiu");
+                frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                assert_eq!(still, frame(Vec::new()).0, "{name} apertado");
+            }
+        }
+        theme::apply_palette(&egui::Context::default(), false);
+    }
 }
