@@ -1,7 +1,7 @@
 //! Lista de VMs à esquerda; detalhes e ações da selecionada à direita.
 
 use eframe::egui;
-use egui::{Color32, Frame, Margin, Response, RichText, Sense, Ui, Vec2};
+use egui::{Align, Color32, Frame, Layout, Margin, Response, RichText, Sense, Ui, Vec2};
 
 use super::{Action, Pending, Vm, Vms};
 use crate::theme;
@@ -18,6 +18,9 @@ impl Vms {
                     match self.pending.take() {
                         Some(Pending::Action(name, action)) => self.run(name, action),
                         Some(Pending::Backup(name)) => self.backup(name),
+                        Some(Pending::Command(name, label, args)) => {
+                            self.run_command(name, label, args);
+                        }
                         None => {}
                     }
                 }
@@ -113,6 +116,12 @@ impl Vms {
         });
         ui.add_space(12.0);
 
+        let autostart_on = self
+            .detail
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|detail| detail.autostart))
+            .unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
             if vm.running() {
                 if button(ui, "Desligar", false)
@@ -147,6 +156,23 @@ impl Vms {
                 .on_disabled_hover_text("Desligue a VM para fazer backup");
             if backup.clicked() {
                 self.ask_backup(&vm.name);
+            }
+            if button(ui, "Snapshot", false)
+                .on_hover_text("Guarda o estado atual da VM e permite voltar depois")
+                .clicked()
+            {
+                self.ask_snapshot_create(&vm.name);
+            }
+            let autostart = if autostart_on {
+                "Desativar autostart"
+            } else {
+                "Ativar autostart"
+            };
+            if button(ui, autostart, false)
+                .on_hover_text("Iniciar esta VM junto com o computador (virsh autostart)")
+                .clicked()
+            {
+                self.ask_autostart(&vm.name, !autostart_on);
             }
         });
         if let Some(message) = self.message.lock().ok().and_then(|g| g.clone()) {
@@ -209,6 +235,43 @@ impl Vms {
                 );
                 ui.label(RichText::new(source).font(theme::mono(11.5)));
             });
+        }
+
+        ui.add_space(14.0);
+        let name = vm.name.clone();
+        let snapshots = detail.snapshots.clone();
+        section_title(ui, "Snapshots");
+        if snapshots.is_empty() {
+            faint(ui, "nenhum snapshot desta VM");
+        }
+        let mut revert = None;
+        let mut delete = None;
+        for snapshot in &snapshots {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(snapshot)
+                        .font(theme::mono(11.5))
+                        .color(theme::text()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, "Apagar", true).clicked() {
+                        delete = Some(snapshot.clone());
+                    }
+                    if button(ui, "Reverter", false)
+                        .on_hover_text("Volta o disco ao estado deste snapshot")
+                        .clicked()
+                    {
+                        revert = Some(snapshot.clone());
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        }
+        if let Some(snapshot) = revert {
+            self.ask_snapshot_revert(&name, &snapshot);
+        }
+        if let Some(snapshot) = delete {
+            self.ask_snapshot_delete(&name, &snapshot);
         }
     }
 }

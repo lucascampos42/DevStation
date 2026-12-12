@@ -17,9 +17,24 @@ pub(crate) struct Tool {
 }
 
 #[derive(Clone, Default)]
+pub(crate) struct Unit {
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Timer {
+    pub(crate) name: String,
+    /// Próxima execução, como o systemctl escreve ("Sat 2026-12-12 03:00:00 -03").
+    pub(crate) next: String,
+    pub(crate) activates: String,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Info {
     pub(crate) tools: Vec<Tool>,
-    pub(crate) failed: Vec<String>,
+    pub(crate) failed: Vec<Unit>,
+    pub(crate) timers: Vec<Timer>,
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) seq: u64,
@@ -28,7 +43,8 @@ pub(crate) struct Info {
 pub(crate) struct Tools {
     info: Arc<Mutex<Info>>,
     message: Arc<Mutex<Option<String>>>,
-    pending: Option<String>,
+    /// (unidade, verbo do systemctl) aguardando confirmação.
+    pending: Option<(String, String)>,
     confirm: Option<ConfirmRequest>,
     ctx: egui::Context,
 }
@@ -81,29 +97,35 @@ impl Tools {
         });
     }
 
-    pub(crate) fn restart(&mut self, unit: &str) {
-        self.pending = Some(unit.to_string());
+    pub(crate) fn act(&mut self, unit: &str, verb: &str) {
+        let title = match verb {
+            "stop" => "Parar a unidade?",
+            "start" => "Iniciar a unidade?",
+            _ => "Reiniciar a unidade?",
+        };
+        self.pending = Some((unit.to_string(), verb.to_string()));
         self.confirm = Some(ConfirmRequest {
-            heading: "Reiniciar o serviço?".to_string(),
+            heading: title.to_string(),
             body: format!(
-                "{unit}\n\nO serviço é parado e iniciado de novo. Um pedido de senha do sistema pode aparecer."
+                "systemctl {verb} {unit}\n\nO systemctl roda como administrador (pkexec); \
+                 um pedido de senha do sistema pode aparecer."
             ),
-            action: "Reiniciar".to_string(),
-            danger: true,
+            action: title.trim_end_matches('?').to_string(),
+            danger: verb != "start",
         });
     }
 
-    fn run_restart(&mut self, unit: String) {
+    fn run_act(&mut self, unit: String, verb: String) {
         let slot = self.message.clone();
         let ctx = self.ctx.clone();
         let info = self.info.clone();
         if let Ok(mut guard) = slot.lock() {
-            *guard = Some(format!("Reiniciando {unit}…"));
+            *guard = Some(format!("{verb} {unit}…"));
         }
         ctx.request_repaint();
         std::thread::spawn(move || {
-            let text = match proc::run("pkexec", &["systemctl", "restart", &unit]) {
-                Ok(_) => format!("{unit} reiniciado"),
+            let text = match proc::run("pkexec", &["systemctl", &verb, &unit]) {
+                Ok(_) => format!("{unit}: {verb} concluído"),
                 Err(err) => format!("Falha: {err:#}"),
             };
             if let Ok(mut guard) = slot.lock() {
@@ -129,17 +151,72 @@ fn collect(seq: u64) -> Info {
             info.tools.push(tool);
         }
     }
-    match proc::run("systemctl", &["--failed", "--no-legend", "--plain"]) {
+    match proc::run(
+        "systemctl",
+        &["--failed", "--no-legend", "--plain", "--no-pager"],
+    ) {
         Ok(raw) => {
-            info.failed = raw
-                .lines()
-                .filter_map(|line| line.split_whitespace().next())
-                .map(str::to_string)
-                .collect();
+            info.failed = raw.lines().filter_map(parse_unit_line).collect();
         }
         Err(err) => info.error = Some(format!("{err:#}")),
     }
+    if let Ok(raw) = proc::run(
+        "systemctl",
+        &[
+            "list-timers",
+            "--all",
+            "--no-legend",
+            "--plain",
+            "--no-pager",
+        ],
+    ) {
+        info.timers = raw.lines().filter_map(parse_timer_line).collect();
+    }
     info
+}
+
+/// "unidade.service loaded failed failed Descrição com espaços".
+fn parse_unit_line(line: &str) -> Option<Unit> {
+    let (columns, description) = split_columns(line, 4);
+    let name = columns.first()?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    Some(Unit {
+        name,
+        description: description.to_string(),
+    })
+}
+
+/// "Sat 2026-12-12 03:00:00 -03  2h left  ...  unidade.timer  unidade.service".
+/// As colunas do meio têm espaços, então o nome é achado pela extensão `.timer`.
+fn parse_timer_line(line: &str) -> Option<Timer> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let index = tokens.iter().position(|token| token.ends_with(".timer"))?;
+    let name = tokens[index].to_string();
+    let next = tokens[..index.min(4)].join(" ");
+    let activates = tokens
+        .get(index + 1)
+        .copied()
+        .unwrap_or_default()
+        .to_string();
+    Some(Timer {
+        name,
+        next,
+        activates,
+    })
+}
+
+/// Separa os primeiros `take` campos e devolve o resto (descrição com espaços).
+fn split_columns(line: &str, take: usize) -> (Vec<&str>, &str) {
+    let mut rest = line.trim();
+    let mut columns = Vec::with_capacity(take);
+    for _ in 0..take {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        columns.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    (columns, rest)
 }
 
 fn probe(program: &str, arg: &str) -> Option<Tool> {
@@ -171,5 +248,22 @@ mod tests {
             assert_eq!(tool.name, "git");
             assert!(tool.version.to_lowercase().contains("git"));
         }
+    }
+
+    #[test]
+    fn parses_failed_units_with_description() {
+        let line = "ssh.service loaded failed failed OpenBSD Secure Shell server";
+        let unit = parse_unit_line(line).unwrap();
+        assert_eq!(unit.name, "ssh.service");
+        assert_eq!(unit.description, "OpenBSD Secure Shell server");
+    }
+
+    #[test]
+    fn parses_timer_lines_from_the_real_format() {
+        let line = "Sun 2026-12-13 00:00:00 -03       4h 0min Sat 2026-12-12 00:00:08 -03   19h ago shadow.timer                     shadow.service";
+        let timer = parse_timer_line(line).unwrap();
+        assert_eq!(timer.name, "shadow.timer");
+        assert_eq!(timer.next, "Sun 2026-12-13 00:00:00 -03");
+        assert_eq!(timer.activates, "shadow.service");
     }
 }

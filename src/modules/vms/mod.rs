@@ -39,6 +39,10 @@ pub(crate) struct Detail {
     /// (alvo, caminho do arquivo) dos discos.
     pub(crate) disks: Vec<(String, String)>,
     pub(crate) addresses: Vec<String>,
+    /// Nomes dos snapshots existentes.
+    pub(crate) snapshots: Vec<String>,
+    /// `virsh dominfo`: "Autostart: enable".
+    pub(crate) autostart: bool,
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +83,8 @@ impl Action {
 enum Pending {
     Action(String, Action),
     Backup(String),
+    /// (VM, rótulo, argumentos do virsh) de snapshot ou autostart.
+    Command(String, String, Vec<String>),
 }
 
 pub(crate) struct Vms {
@@ -187,6 +193,127 @@ impl Vms {
         });
     }
 
+    fn ask_snapshot_create(&mut self, name: &str) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        self.ask_command(
+            format!("Criar snapshot de {name}?"),
+            format!(
+                "virsh snapshot-create-as {name} {stamp}\n\nGuarda o estado atual do disco \
+                 (e da memória, se a VM estiver ligada). O snapshot fica dentro do disco da VM."
+            ),
+            "Criar snapshot",
+            false,
+            name,
+            vargs(&["snapshot-create-as", name, &stamp]),
+        );
+    }
+
+    fn ask_snapshot_revert(&mut self, name: &str, snapshot: &str) {
+        self.ask_command(
+            format!("Voltar {name} para o snapshot \"{snapshot}\"?"),
+            format!(
+                "virsh snapshot-revert {name} {snapshot}\n\nO estado atual da VM é descartado \
+                 e o conteúdo do disco volta ao momento do snapshot. A VM é desligada antes."
+            ),
+            "Reverter",
+            true,
+            name,
+            vargs(&["snapshot-revert", name, snapshot]),
+        );
+    }
+
+    fn ask_snapshot_delete(&mut self, name: &str, snapshot: &str) {
+        self.ask_command(
+            format!("Apagar o snapshot \"{snapshot}\"?"),
+            format!(
+                "virsh snapshot-delete {name} {snapshot}\n\nO ponto de retorno é apagado; \
+                 o disco atual não muda."
+            ),
+            "Apagar snapshot",
+            true,
+            name,
+            vargs(&["snapshot-delete", name, snapshot]),
+        );
+    }
+
+    fn ask_autostart(&mut self, name: &str, enable: bool) {
+        let (label, body) = if enable {
+            (
+                "Ligar a VM junto com o host?",
+                format!(
+                    "virsh autostart {name}\n\nO libvirtd inicia {name} quando o computador liga."
+                ),
+            )
+        } else {
+            (
+                "Parar de ligar a VM junto com o host?",
+                format!(
+                    "virsh autostart --disable {name}\n\nO libvirtd deixa de iniciar {name} sozinho."
+                ),
+            )
+        };
+        self.ask_command(
+            label.to_string(),
+            body,
+            if enable {
+                "Ativar autostart"
+            } else {
+                "Desativar autostart"
+            },
+            false,
+            name,
+            if enable {
+                vargs(&["autostart", name])
+            } else {
+                vargs(&["autostart", "--disable", name])
+            },
+        );
+    }
+
+    fn ask_command(
+        &mut self,
+        heading: String,
+        body: String,
+        action: &str,
+        danger: bool,
+        name: &str,
+        args: Vec<String>,
+    ) {
+        self.confirm = Some(ConfirmRequest {
+            heading,
+            body,
+            action: action.to_string(),
+            danger,
+        });
+        self.pending = Some(Pending::Command(name.to_string(), action.to_string(), args));
+    }
+
+    fn run_command(&self, name: String, label: String, args: Vec<String>) {
+        let message = self.message.clone();
+        let lists = self.lists.clone();
+        let detail = self.detail.clone();
+        let ctx = self.ctx.clone();
+        self.say(Some(format!("{label}…")));
+        std::thread::spawn(move || {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let text = match virsh(&refs) {
+                Ok(_) => format!("{label}: ok"),
+                Err(err) => format!("{label} falhou: {err:#}"),
+            };
+            if let Ok(mut guard) = message.lock() {
+                *guard = Some(text);
+            }
+            publish(&lists, read_list());
+            let fresh = read_detail(&name);
+            if let Ok(mut guard) = detail.lock()
+                && guard.as_ref().is_some_and(|d| d.name == name)
+            {
+                *guard = Some(fresh);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn ask_backup(&mut self, name: &str) {
         let dir = crate::modules::repos::expand(&self.backup_dir);
         self.confirm = Some(ConfirmRequest {
@@ -239,6 +366,10 @@ fn virsh(args: &[&str]) -> anyhow::Result<String> {
     let mut all = vec!["-c", URI];
     all.extend_from_slice(args);
     proc::run("virsh", &all)
+}
+
+fn vargs(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| part.to_string()).collect()
 }
 
 fn publish(lists: &Arc<Mutex<Lists>>, value: Lists) {
@@ -309,11 +440,25 @@ fn read_detail(name: &str) -> Detail {
     let addresses = virsh(&["domifaddr", name])
         .map(|raw| parse_addresses(&raw))
         .unwrap_or_default();
+    let snapshots = virsh(&["snapshot-list", name, "--name"])
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let autostart = info
+        .iter()
+        .any(|(key, value)| key == "Autostart" && value == "enable");
     Detail {
         name: name.to_string(),
         info,
         disks,
         addresses,
+        snapshots,
+        autostart,
     }
 }
 

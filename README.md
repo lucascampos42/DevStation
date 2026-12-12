@@ -20,13 +20,13 @@ um módulo, com a mesma interface nativa, leve e sem Electron.
 
 | Módulo | O que mostra |
 |---|---|
-| **Monitor** | CPU (total e por núcleo), memória e swap, GPU, discos com I/O, rede, temperaturas, processos, portas em escuta e uptime; avisa por notificação quando CPU, temperatura ou disco passam do limite |
+| **Monitor** | CPU (total e por núcleo), memória e swap, GPU, discos com I/O e **saúde SMART** (`smartctl` via `pkexec`), rede (interfaces, IPs, VPN e DNS), temperaturas, processos (filtro e ordem por CPU ou memória; encerrar com SIGTERM e **Forçar** com SIGKILL), portas em escuta e uptime; avisa por notificação quando CPU, temperatura ou disco passam do limite configurado |
 | **Docker** | Containers, imagens e volumes; logs, stats e ações (iniciar, parar, reiniciar, remover, limpar sem uso) |
-| **Sistema** | Três abas: **Atualizações** (pacman e flatpak, contagem de pacotes, limpeza de cache, órfãos e journal), **Ferramentas** (versões no PATH e serviços systemd com falha) e **Logs** (erros do journal no boot). Ações privilegiadas usam `pkexec` |
-| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo; abrir no editor ou terminal; **Tarefas** (just, npm/pnpm/yarn/bun, make, cargo) rodam num terminal; status do CI da branch; **Limpeza** de `target/`, `node_modules/` e venvs |
+| **Sistema** | Três abas: **Atualizações** (pacman e flatpak, contagem de pacotes, limpeza de cache, órfãos e journal), **Ferramentas** (versões no PATH, serviços systemd com falha e **timers** agendados, com iniciar, reiniciar e parar) e **Logs** (erros do journal no boot). Ações privilegiadas usam `pkexec` |
+| **Repositórios** | Varredura de uma pasta (padrão `~/development`), branch, alterações, commits e branches de cada repo; **diff por arquivo**, stage, unstage e descartar; sobe e derruba projetos Docker Compose. ★ favorita um repo e o fixa no topo; abrir no editor ou terminal; **Tarefas** (just, npm/pnpm/yarn/bun, make, cargo) rodam num terminal; status do CI da branch; **Limpeza** de `target/`, `node_modules/` e venvs |
 | **GitHub** | Via `gh`: projetos da sua conta e das organizações que você adicionar, com PRs (com status de CI), execuções recentes do GitHub Actions, issues abertas e ★ favoritos; botão **Configurar** para organizações e avisos do sistema (`notify-send`) de PRs e issues novos nos projetos marcados como **Observar** |
-| **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), avisos do Monitor e do GitHub (PRs, issues e falhas de CI) |
-| **Máquinas virtuais** | QEMU/KVM via libvirt (`virsh`, as mesmas VMs do virt-manager): lista com estado, detalhes (vCPUs, memória, IP, discos), ligar, desligar, reiniciar, desligar à força, abrir a tela e backup a frio (XML + discos) |
+| **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), limiares dos avisos do Monitor (CPU, temperatura e disco), **silenciar por 1 h** e avisos do GitHub (PRs, issues e falhas de CI) |
+| **Máquinas virtuais** | QEMU/KVM via libvirt (`virsh`, as mesmas VMs do virt-manager): lista com estado, detalhes (vCPUs, memória, IP, discos), ligar, desligar, reiniciar, desligar à força, abrir a tela, **snapshots** (criar, reverter e apagar), **autostart** com o host e backup a frio (XML + discos) |
 | **Teclado** | Teclado magnético, só no Linux: ponto de atuação e rapid trigger, função e cor de cada tecla, e efeitos de iluminação. Modelo testado: Redragon K686 ABNT2 por cabo (`2e3c:c365`) |
 | **RGB do PC** | Placa-mãe e suas portas, memória e GPU via [OpenRGB](https://openrgb.org) (precisa estar instalado): um efeito no PC inteiro ou, em cada dispositivo, efeito, brilho, velocidade e cor LED por LED; pode reaplicar o último visual ao abrir. As peças achadas ficam salvas para a próxima abertura e podem ser renomeadas. Cobre Gigabyte, ASUS, Corsair, MSI e o que mais o OpenRGB reconhecer |
 | **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
@@ -41,8 +41,8 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 ### Atalhos
 
 - `Ctrl+1` … `Ctrl+9`: abre Monitor, Repositórios, GitHub, Docker, Máquinas virtuais, Histórico de IA, Sistema, Teclado ou RGB do PC
-- `Ctrl+K`: busca global de módulo, repositório, container ou conversa
-- `Ctrl+,`: abre Configurações (editor padrão, notificações)
+- `Ctrl+K`: busca global de módulo, repositório, container, conversa ou **trecho de código** no repositório aberto (`rg`; abre o arquivo no editor na linha)
+- `Ctrl+,`: abre Configurações (editor padrão, limiares e notificações)
 - `Ctrl+R`: relê os dados do módulo aberto
 - No Histórico: `F5` recarrega, `F1` abre a ajuda e `Delete` move a conversa para a lixeira
 
@@ -52,7 +52,8 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 - Rust 1.91+
 - No Arch/CachyOS: `sudo pacman -S base-devel libxkbcommon wayland`
 - Opcionais, detectados em tempo de execução: `docker`, `git`, `flatpak`,
-  `checkupdates` (pacman-contrib), `pkexec`, `gh` (logado), `libvirt`/`virsh`, `virt-viewer`
+  `checkupdates` (pacman-contrib), `pkexec`, `gh` (logado), `libvirt`/`virsh`, `virt-viewer`,
+  `smartctl` (smartmontools) e `rg` (busca de código no Ctrl+K)
 
 ### Rodar
 
@@ -64,7 +65,8 @@ Preferências (tema, tamanho da janela, último módulo e pasta de repositórios
 ficam em `~/.local/share/devstation/settings.json`. O menu da esquerda mostra os
 nomes dos módulos e pode ser recolhido ao modo só de ícones pelo botão
 **Recolher**, no topo do menu. O módulo Histórico mantém as preferências próprias
-do chathist em `~/.local/share/chathist/settings.json`.
+do chathist em `~/.local/share/chathist/settings.json`. O app roda uma vez por
+usuário: abrir de novo traz a janela existente à frente.
 
 ### Instalar o atalho no menu
 
