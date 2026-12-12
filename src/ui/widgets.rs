@@ -247,6 +247,52 @@ pub(crate) fn click_ripple(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+/// Dispara uma varredura luminosa curta ao trocar de tema.
+pub(crate) fn trigger_theme_sweep(ctx: &egui::Context) {
+    if ctx.global_style().animation_time <= 0.0 {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("theme-sweep"), now));
+    ctx.request_repaint();
+}
+
+/// Desenha a varredura futurista de troca de tema sobre a janela inteira.
+pub(crate) fn theme_sweep(ctx: &egui::Context) {
+    if ctx.global_style().animation_time <= 0.0 {
+        return;
+    }
+    let id = egui::Id::unique("theme-sweep");
+    let Some(start) = ctx.data(|d| d.get_temp::<f64>(id)) else {
+        return;
+    };
+    const DURATION: f64 = 0.32;
+    let now = ctx.input(|i| i.time);
+    let t = ((now - start) / DURATION) as f32;
+    if t >= 1.0 {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return;
+    }
+    let ease = 1.0 - (1.0 - t).powi(3);
+    let rect = ctx.input(|i| i.content_rect());
+    let y = rect.top() + rect.height() * ease;
+    let accent = theme::accent();
+    let alpha = ((1.0 - t) * 140.0) as u8;
+    let line_color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
+    let glow_color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha / 4);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("theme-sweep-layer"),
+    ));
+    let band = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), (y - 28.0).max(rect.top())),
+        egui::pos2(rect.right(), y),
+    );
+    painter.rect_filled(band, 0.0, glow_color);
+    painter.hline(rect.x_range(), y, Stroke::new(2.0, line_color));
+    ctx.request_repaint();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

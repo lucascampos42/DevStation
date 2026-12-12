@@ -100,6 +100,42 @@ pub(crate) fn open_in_editor(editor: &str, dir: &str) -> Result<String, String> 
         .map_err(|err| format!("Falha ao abrir {program}: {err}"))
 }
 
+/// Abre um arquivo na linha indicada, conforme o editor escolhido.
+pub(crate) fn open_at(editor: &str, file: &str, line: u32) -> Result<String, String> {
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().ok_or("Nenhum editor configurado")?;
+    let extra: Vec<&str> = parts.collect();
+    let spec = format!("{file}:{line}");
+    if matches!(program, "nvim" | "vim" | "hx" | "nano" | "micro") {
+        let mut argv = vec![program.to_string()];
+        argv.extend(extra.iter().map(|a| a.to_string()));
+        argv.push(format!("+{line}"));
+        argv.push(file.to_string());
+        return spawn_in_terminal(&argv, None);
+    }
+    let mut command = Command::new(program);
+    command.args(&extra);
+    match program {
+        // VS Code e os editores que copiaram o seletor `-g arquivo:linha`.
+        "code" | "cursor" | "windsurf" | "trae" | "antigravity" | "zed" => {
+            command.arg("-g").arg(&spec);
+        }
+        "subl" | "atom" => {
+            command.arg(&spec);
+        }
+        "kate" => {
+            command.arg("-l").arg(line.to_string()).arg(file);
+        }
+        _ => {
+            command.arg(file);
+        }
+    }
+    command
+        .spawn()
+        .map(|_| format!("Abrindo {file}:{line} no {program}"))
+        .map_err(|err| format!("Falha ao abrir {program}: {err}"))
+}
+
 /// Abre um link ou uma pasta no programa padrão do sistema.
 pub(crate) fn open_url(target: &str) {
     #[cfg(windows)]
@@ -119,6 +155,15 @@ pub(crate) fn terminate(pid: u32) -> anyhow::Result<String> {
     return run("taskkill", &["/PID", &pid]);
     #[cfg(not(windows))]
     return run("kill", &["-TERM", &pid]);
+}
+
+/// Último recurso para processo travado: o sistema não deixa ele tratar o pedido.
+pub(crate) fn force_kill(pid: u32) -> anyhow::Result<String> {
+    let pid = pid.to_string();
+    #[cfg(windows)]
+    return run("taskkill", &["/F", "/PID", &pid]);
+    #[cfg(not(windows))]
+    return run("kill", &["-KILL", &pid]);
 }
 
 /// Linha de comando que roda `program args…` e espera Enter antes de fechar.

@@ -13,6 +13,11 @@ pub(crate) enum Action {
     Repo(std::path::PathBuf),
     Container(String),
     Session(String),
+    /// Trecho de código encontrado pelo `rg`, com arquivo e linha.
+    Code {
+        file: String,
+        line: u32,
+    },
 }
 
 pub(crate) struct Item {

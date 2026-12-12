@@ -9,6 +9,7 @@ use egui::{Align, Color32, Frame, Label, Layout, Margin, RichText, Sense, Stroke
 use super::{CpuInfo, HISTORY, Monitor, Snapshot, pct};
 use crate::format::{elide, fmt_bytes, fmt_rate};
 use crate::theme;
+use crate::ui::modals::{ConfirmRequest, confirm};
 
 const GAP: f32 = 16.0;
 const ROW_H: f32 = 268.0;
@@ -20,6 +21,22 @@ const LIST_SPACING: [f32; 2] = [12.0, 4.0];
 impl Monitor {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
         let snap = self.latest().unwrap_or_default();
+        let ctx = ui.ctx().clone();
+        if let Some(request) = self.smart_request.clone() {
+            match confirm(&ctx, &request) {
+                Some(true) => {
+                    self.smart_request = None;
+                    if let Some(device) = self.smart_device.take() {
+                        self.run_smart(&ctx, device);
+                    }
+                }
+                Some(false) => {
+                    self.smart_request = None;
+                    self.smart_device = None;
+                }
+                None => {}
+            }
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -58,9 +75,17 @@ impl Monitor {
 
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
                         ui.horizontal_top(|ui| {
-                            net_card(ui, col, ROW_H, &snap, &self.rx_hist, &self.tx_hist);
+                            net_card(
+                                ui,
+                                col,
+                                ROW_H,
+                                &snap,
+                                &self.rx_hist,
+                                &self.tx_hist,
+                                &mut self.show_net,
+                            );
                             ui.add_space(GAP - ui.spacing().item_spacing.x);
-                            disks_card(ui, col, ROW_H, &snap);
+                            disks_card(ui, col, ROW_H, &snap, &mut self.show_smart);
                             ui.add_space(GAP - ui.spacing().item_spacing.x);
                             temps_card(ui, last, ROW_H, &snap);
                         });
@@ -80,6 +105,7 @@ impl Monitor {
                                     &snap,
                                     &mut self.show_ports,
                                     self.confirm_kill,
+                                    self.force_kill,
                                 );
                             });
                         } else {
@@ -96,6 +122,15 @@ impl Monitor {
                         if self.show_cores {
                             cores_window(ui.ctx(), &snap, &mut self.show_cores);
                         }
+                        if self.show_net {
+                            net_window(ui.ctx(), &snap, &mut self.show_net);
+                        }
+                        if self.show_smart {
+                            let ask = self.smart_window(ui.ctx(), &snap);
+                            if let Some(device) = ask {
+                                self.ask_smart(device);
+                            }
+                        }
                     });
             });
     }
@@ -108,23 +143,104 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
         |ui| {
             let frame_resp = Frame::new()
                 .fill(theme::raised())
-                .stroke(Stroke::new(1.0, theme::hairline()))
-                .corner_radius(16)
+                .stroke(Stroke::NONE)
+                .corner_radius(10)
                 .inner_margin(Margin::same(16))
-                .shadow(theme::shadow_card())
                 .show(ui, |ui| {
                     ui.set_width((width - 32.0).max(40.0));
                     ui.set_height((height - 34.0).max(20.0));
                     body(ui);
                 });
-            crate::ui::widgets::specular_top(ui.painter(), frame_resp.response.rect, 16.0);
+            let rect = frame_resp.response.rect;
+            crate::ui::widgets::glow(
+                ui.painter(),
+                rect,
+                10,
+                14,
+                theme::accent().gamma_multiply(0.14),
+            );
+            crate::ui::widgets::brackets(ui.painter(), rect);
         },
     );
 }
 
+#[derive(Clone, Copy)]
+enum CardIcon {
+    Cpu,
+    Mem,
+    Gpu,
+}
+
+fn draw_card_icon(painter: &egui::Painter, c: egui::Pos2, icon: CardIcon, color: Color32) {
+    let stroke = Stroke::new(1.2, color);
+    match icon {
+        CardIcon::Cpu => {
+            let core = egui::Rect::from_center_size(c, egui::vec2(7.0, 7.0));
+            painter.rect_stroke(core, 1.5, stroke, egui::StrokeKind::Middle);
+            for d in [-2.0_f32, 2.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + d, core.top()),
+                        egui::pos2(c.x + d, core.top() - 2.0),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + d, core.bottom()),
+                        egui::pos2(c.x + d, core.bottom() + 2.0),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(core.left(), c.y + d),
+                        egui::pos2(core.left() - 2.0, c.y + d),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(core.right(), c.y + d),
+                        egui::pos2(core.right() + 2.0, c.y + d),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        CardIcon::Mem => {
+            let stick = egui::Rect::from_center_size(c, egui::vec2(11.0, 6.5));
+            painter.rect_stroke(stick, 1.0, stroke, egui::StrokeKind::Middle);
+            for dx in [-3.0_f32, 0.0, 3.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dx, stick.bottom()),
+                        egui::pos2(c.x + dx, stick.bottom() + 2.0),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        CardIcon::Gpu => {
+            let body = egui::Rect::from_center_size(c, egui::vec2(12.0, 8.0));
+            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Middle);
+            painter.circle_stroke(c - egui::vec2(1.5, 0.0), 2.2, stroke);
+            painter.circle_filled(c + egui::vec2(3.0, 0.0), 1.0, color);
+        }
+    }
+}
+
 /// Título do cartão com um valor curto alinhado à direita.
 fn head(ui: &mut Ui, title: &str, right: Option<&str>) {
+    head_icon(ui, None, title, right);
+}
+
+fn head_icon(ui: &mut Ui, icon: Option<CardIcon>, title: &str, right: Option<&str>) {
     ui.horizontal(|ui| {
+        if let Some(icon) = icon {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), Sense::hover());
+            draw_card_icon(ui.painter(), rect.center(), icon, theme::accent());
+        }
         ui.label(
             RichText::new(title.to_uppercase())
                 .font(theme::ui(11.0))
@@ -181,10 +297,115 @@ fn pill_colored(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) -> egui::Res
 }
 
 impl Monitor {
+    /// Janela de saúde SMART: um botão por disco físico. Devolve o dispositivo
+    /// que o usuário pediu para consultar.
+    fn smart_window(&mut self, ctx: &egui::Context, snap: &Snapshot) -> Option<String> {
+        let disks = physical_disks(&snap.disks);
+        let result = self.smart.lock().ok().and_then(|guard| guard.clone());
+        let mut ask = None;
+        egui::Window::new("Saúde SMART")
+            .id(egui::Id::unique("monitor-smart-window"))
+            .open(&mut self.show_smart)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Lê o veredito do próprio disco (smartctl). Precisa de smartctl \
+                         instalado e pede senha a cada disco.",
+                    )
+                    .font(theme::ui(12.0))
+                    .color(theme::dim()),
+                );
+                ui.add_space(8.0);
+                if disks.is_empty() {
+                    small(ui, "nenhum disco físico encontrado");
+                    return;
+                }
+                for disk in &disks {
+                    let device = format!("/dev/{}", disk.name);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&device)
+                                .font(theme::mono(12.0))
+                                .color(theme::text()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if pill(ui, "Verificar").clicked() {
+                                ask = Some(device.clone());
+                            }
+                        });
+                    });
+                    if let Some((_, text)) = result.as_ref().filter(|(seen, _)| *seen == device) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(text)
+                                    .font(theme::mono(11.0))
+                                    .color(theme::dim()),
+                            );
+                        });
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        ask
+    }
+
+    fn ask_smart(&mut self, device: String) {
+        self.smart_request = Some(ConfirmRequest {
+            heading: "Ler a saúde SMART deste disco?".to_string(),
+            body: format!(
+                "Roda `smartctl -H {device}` como administrador (pkexec) e mostra o veredito \
+                 do próprio disco.\n\nSó leitura: nada é alterado no disco."
+            ),
+            action: "Verificar".to_string(),
+            danger: false,
+        });
+        self.smart_device = Some(device);
+    }
+
+    fn run_smart(&mut self, ctx: &egui::Context, device: String) {
+        let slot = self.smart.clone();
+        let ctx = ctx.clone();
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some((device.clone(), "consultando…".to_string()));
+        }
+        std::thread::spawn(move || {
+            let text = match crate::proc::run("pkexec", &["smartctl", "-H", &device]) {
+                Ok(raw) => {
+                    let lines: Vec<&str> = raw
+                        .lines()
+                        .filter(|line| {
+                            let lower = line.to_lowercase();
+                            lower.contains("result")
+                                || lower.contains("health status")
+                                || lower.contains("overall-health")
+                                || lower.contains("smart support")
+                        })
+                        .collect();
+                    if lines.is_empty() {
+                        "sem veredito na saída do smartctl".to_string()
+                    } else {
+                        lines.join("\n")
+                    }
+                }
+                Err(err) => format!("smartctl indisponível ou cancelado: {err:#}"),
+            };
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((device, text));
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn detail_windows(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let mut target = None;
         if self.show_procs {
             let confirm = self.confirm_kill;
+            let force = self.force_kill;
             let msg = self.kill_msg.clone();
             detail_window(
                 ctx,
@@ -192,6 +413,37 @@ impl Monitor {
                 &mut self.show_procs,
                 msg.as_deref(),
                 |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.proc_filter)
+                                .hint_text("filtrar por nome ou comando")
+                                .font(theme::mono(11.5))
+                                .desired_width(260.0),
+                        );
+                        ui.selectable_value(&mut self.proc_sort_mem, false, "CPU");
+                        ui.selectable_value(&mut self.proc_sort_mem, true, "Memória");
+                    });
+                    ui.add_space(6.0);
+                    let needle = self.proc_filter.trim().to_lowercase();
+                    let mut list: Vec<&super::ProcInfo> = snap
+                        .procs
+                        .iter()
+                        .filter(|process| {
+                            needle.is_empty()
+                                || process.name.to_lowercase().contains(&needle)
+                                || process.cmd.to_lowercase().contains(&needle)
+                        })
+                        .collect();
+                    if self.proc_sort_mem {
+                        list.sort_by_key(|a| std::cmp::Reverse(a.memory));
+                    } else {
+                        list.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+                    }
+                    ui.label(
+                        RichText::new(format!("{} de {} processos", list.len(), snap.procs.len()))
+                            .font(theme::mono(10.5))
+                            .color(theme::faint()),
+                    );
                     egui::Grid::new("procs-detail")
                         .num_columns(6)
                         .striped(true)
@@ -205,7 +457,7 @@ impl Monitor {
                                 );
                             }
                             ui.end_row();
-                            for process in &snap.procs {
+                            for process in list {
                                 ui.label(
                                     RichText::new(process.pid.to_string())
                                         .font(theme::mono(11.0))
@@ -227,7 +479,7 @@ impl Monitor {
                                 }
                                 right(ui, &format!("{:.1}%", process.cpu));
                                 right(ui, &fmt_bytes(process.memory));
-                                if kill_button(ui, process.pid, confirm, "Encerrar") {
+                                if kill_button(ui, process.pid, confirm, force, "Encerrar") {
                                     target = Some(process.pid);
                                 }
                                 ui.end_row();
@@ -238,6 +490,7 @@ impl Monitor {
         }
         if self.show_ports {
             let confirm = self.confirm_kill;
+            let force = self.force_kill;
             let msg = self.kill_msg.clone();
             detail_window(
                 ctx,
@@ -293,7 +546,7 @@ impl Monitor {
                                             .font(theme::ui(11.0))
                                             .color(theme::faint()),
                                     );
-                                } else if kill_button(ui, port.pid, confirm, "Liberar") {
+                                } else if kill_button(ui, port.pid, confirm, force, "Liberar") {
                                     target = Some(port.pid);
                                 }
                                 ui.end_row();
@@ -307,20 +560,33 @@ impl Monitor {
         }
         if !self.show_procs && !self.show_ports {
             self.confirm_kill = None;
+            self.force_kill = None;
             self.kill_msg = None;
         }
     }
 
     /// Primeiro clique arma o PID; o segundo encerra.
+    /// 1º clique arma; 2º manda SIGTERM; 3º (se ainda vivo) manda SIGKILL.
     fn apply_kill(&mut self, pid: u32) {
-        if self.confirm_kill == Some(pid) {
+        if self.force_kill == Some(pid) {
+            self.force_kill = None;
+            self.confirm_kill = None;
+            self.kill_msg = Some(match crate::proc::force_kill(pid) {
+                Ok(_) => format!("SIGKILL enviado ao PID {pid}"),
+                Err(err) => format!("Falha ao forçar {pid}: {err}"),
+            });
+        } else if self.confirm_kill == Some(pid) {
             self.confirm_kill = None;
             self.kill_msg = Some(match crate::proc::terminate(pid) {
-                Ok(_) => format!("Pedido de encerramento enviado ao PID {pid}"),
+                Ok(_) => {
+                    self.force_kill = Some(pid);
+                    format!("SIGTERM enviado ao PID {pid}; use Forçar se continuar")
+                }
                 Err(err) => format!("Falha ao encerrar {pid}: {err}"),
             });
         } else {
             self.confirm_kill = Some(pid);
+            self.force_kill = None;
         }
     }
 }
@@ -358,9 +624,20 @@ fn detail_window(
 }
 
 /// Primeiro clique arma, segundo confirma: devolve true em ambos.
-fn kill_button(ui: &mut Ui, pid: u32, confirm: Option<u32>, label: &str) -> bool {
+/// Primeiro clique arma, segundo confirma e o terceiro força: devolve true em todos.
+fn kill_button(
+    ui: &mut Ui,
+    pid: u32,
+    confirm: Option<u32>,
+    force: Option<u32>,
+    label: &str,
+) -> bool {
     if confirm == Some(pid) {
         pill_colored(ui, "Confirmar?", Color32::WHITE, theme::danger()).clicked()
+    } else if force == Some(pid) {
+        pill_colored(ui, "Forçar", Color32::WHITE, theme::danger())
+            .on_hover_text("Mata na hora (SIGKILL); o processo não salva nada")
+            .clicked()
     } else {
         pill_colored(ui, label, theme::danger(), theme::hover()).clicked()
     }
@@ -653,7 +930,7 @@ fn cpu_card(
 ) {
     card(ui, width, height, |ui| {
         let cores_label = (snap.seq > 0).then(|| format!("{} núcleos", snap.cores.len()));
-        head(ui, "CPU", cores_label.as_deref());
+        head_icon(ui, Some(CardIcon::Cpu), "CPU", cores_label.as_deref());
         if snap.seq == 0 {
             big(ui, "—", theme::faint());
             small(ui, "aguardando amostra…");
@@ -725,7 +1002,7 @@ fn mem_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, hist: &VecDeq
                 fmt_bytes(snap.mem_total)
             )
         });
-        head(ui, "Memória", mem_badge.as_deref());
+        head_icon(ui, Some(CardIcon::Mem), "Memória", mem_badge.as_deref());
         if snap.seq == 0 {
             big(ui, "—", theme::faint());
             small(ui, "aguardando amostra…");
@@ -760,7 +1037,7 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
     card(ui, width, height, |ui| {
         let count = snap.gpus.len();
         if count == 0 {
-            head(ui, "GPU", None);
+            head_icon(ui, Some(CardIcon::Gpu), "GPU", None);
             big(ui, "—", theme::faint());
             small(
                 ui,
@@ -783,6 +1060,8 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
         let index = (*selected).min(count.saturating_sub(1));
         *selected = index;
         ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), Sense::hover());
+            draw_card_icon(ui.painter(), rect.center(), CardIcon::Gpu, theme::accent());
             ui.label(
                 RichText::new("GPU")
                     .font(theme::ui(11.0))
@@ -1025,6 +1304,88 @@ fn cores_window(ctx: &egui::Context, snap: &Snapshot, open: &mut bool) {
         });
 }
 
+fn net_window(ctx: &egui::Context, snap: &Snapshot, open: &mut bool) {
+    egui::Window::new("Interfaces de rede")
+        .id(egui::Id::unique("monitor-net-window"))
+        .open(open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(520.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            if snap.ifaces.is_empty() {
+                small(
+                    ui,
+                    if snap.seq == 0 {
+                        "aguardando amostra…"
+                    } else {
+                        "`ip addr` indisponível"
+                    },
+                );
+                return;
+            }
+            egui::Grid::new("net-ifaces")
+                .num_columns(3)
+                .striped(true)
+                .spacing([14.0, 6.0])
+                .show(ui, |ui| {
+                    for title in ["INTERFACE", "ESTADO", "ENDEREÇOS"] {
+                        ui.label(header(title));
+                    }
+                    ui.end_row();
+                    for iface in &snap.ifaces {
+                        let vpn = ["tun", "tap", "wg", "tailscale", "zt"]
+                            .iter()
+                            .any(|prefix| iface.name.starts_with(prefix));
+                        ui.label(
+                            RichText::new(if vpn {
+                                format!("{} · VPN", iface.name)
+                            } else {
+                                iface.name.clone()
+                            })
+                            .font(theme::mono(11.5))
+                            .color(if vpn {
+                                theme::accent()
+                            } else {
+                                theme::text()
+                            }),
+                        );
+                        ui.label(RichText::new(&iface.state).font(theme::mono(10.5)).color(
+                            if iface.state == "UP" {
+                                theme::dim()
+                            } else {
+                                theme::faint()
+                            },
+                        ));
+                        let addresses = if iface.addresses.is_empty() {
+                            "—".to_string()
+                        } else {
+                            iface.addresses.join("  ")
+                        };
+                        ui.label(
+                            RichText::new(addresses)
+                                .font(theme::mono(10.5))
+                                .color(theme::dim()),
+                        );
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!(
+                    "DNS: {}",
+                    if snap.dns.is_empty() {
+                        "—".to_string()
+                    } else {
+                        snap.dns.join(", ")
+                    }
+                ))
+                .font(theme::mono(11.0))
+                .color(theme::faint()),
+            );
+        });
+}
+
 fn ports_card(
     ui: &mut Ui,
     width: f32,
@@ -1032,6 +1393,7 @@ fn ports_card(
     snap: &Snapshot,
     open: &mut bool,
     confirm: Option<u32>,
+    force: Option<u32>,
 ) -> Option<u32> {
     let mut target = None;
     card(ui, width, height, |ui| {
@@ -1102,7 +1464,8 @@ fn ports_card(
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_width(action_w);
-                            if port.pid > 0 && kill_button(ui, port.pid, confirm, "Liberar") {
+                            if port.pid > 0 && kill_button(ui, port.pid, confirm, force, "Liberar")
+                            {
                                 target = Some(port.pid);
                             }
                         },
@@ -1180,12 +1543,33 @@ fn physical_disks(disks: &[super::DiskInfo]) -> Vec<PhysicalDisk> {
     grouped
 }
 
-fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot) {
+fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut bool) {
     let disks = physical_disks(&snap.disks);
     card(ui, width, height, |ui| {
         let extra = disks.len().saturating_sub(3);
         let badge = (extra > 0).then(|| format!("+{extra}"));
-        head(ui, "Discos", badge.as_deref());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("DISCOS")
+                    .font(theme::ui(11.0))
+                    .color(theme::faint()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill(ui, "SMART")
+                    .on_hover_text("Saúde dos discos (smartctl, pede senha)")
+                    .clicked()
+                {
+                    *open = true;
+                }
+                if let Some(badge) = badge {
+                    ui.label(
+                        RichText::new(badge)
+                            .font(theme::mono(10.5))
+                            .color(theme::faint()),
+                    );
+                }
+            });
+        });
         if disks.is_empty() {
             small(
                 ui,
@@ -1255,9 +1639,20 @@ fn net_card(
     snap: &Snapshot,
     rx: &VecDeque<f32>,
     tx: &VecDeque<f32>,
+    open: &mut bool,
 ) {
     card(ui, width, height, |ui| {
-        head(ui, "Rede", None);
+        let active = snap
+            .ifaces
+            .iter()
+            .find(|iface| iface.state == "UP" && iface.name != "lo")
+            .or_else(|| snap.ifaces.iter().find(|iface| iface.name != "lo"));
+        head_more(
+            ui,
+            "Rede",
+            active.map_or("sem interface", |iface| iface.name.as_str()),
+            open,
+        );
         if snap.seq == 0 {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -1547,10 +1942,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        let cards: [fn(&mut Ui, f32, f32, &Snapshot, &mut bool); 2] =
-            [procs_card, |ui, width, height, snap, open| {
-                ports_card(ui, width, height, snap, open, None);
-            }];
+        type Card = fn(&mut Ui, f32, f32, &Snapshot, &mut bool);
+        let cards: [Card; 2] = [procs_card, |ui, width, height, snap, open| {
+            ports_card(ui, width, height, snap, open, None, None);
+        }];
         for card_fn in cards {
             let mut width = 0.0;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

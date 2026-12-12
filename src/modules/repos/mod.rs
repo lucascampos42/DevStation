@@ -71,6 +71,20 @@ pub(crate) struct Scan {
     pub(crate) loading: bool,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Hit {
+    pub(crate) file: String,
+    pub(crate) line: u32,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Diff {
+    pub(crate) file: String,
+    pub(crate) text: String,
+    pub(crate) loading: bool,
+}
+
 pub(crate) struct Repos {
     pub(crate) root: String,
     pub(crate) selected: Option<PathBuf>,
@@ -98,6 +112,12 @@ pub(crate) struct Repos {
     clean: Arc<Mutex<Option<Vec<clean::Candidate>>>>,
     clean_pick: std::collections::HashSet<PathBuf>,
     pending_clean: Option<Vec<PathBuf>>,
+    /// Diff do arquivo clicado na lista de alterações.
+    diff: Arc<Mutex<Option<Diff>>>,
+    show_diff: bool,
+    /// Busca de código do Ctrl+K: consulta e resultados em segundo plano.
+    hits: Arc<Mutex<Vec<Hit>>>,
+    hits_query: Arc<Mutex<String>>,
     ctx: egui::Context,
 }
 
@@ -132,6 +152,10 @@ impl Repos {
             clean: Arc::default(),
             clean_pick: Default::default(),
             pending_clean: None,
+            diff: Arc::default(),
+            show_diff: false,
+            hits: Arc::default(),
+            hits_query: Arc::default(),
             github: github::GitHub::new(ctx.clone()),
             ctx,
         };
@@ -345,6 +369,53 @@ impl Repos {
         self.say(result.unwrap_or_else(|e| e));
     }
 
+    /// Abre um arquivo na linha, usado pela busca de código do Ctrl+K.
+    pub(crate) fn open_at(&mut self, file: &str, line: u32) {
+        let result = proc::open_at(&self.editor, file, line);
+        self.say(result.unwrap_or_else(|e| e));
+    }
+
+    /// Resultados de `rg` no repositório aberto; dispara a busca quando a
+    /// consulta muda e devolve o último resultado pronto.
+    pub(crate) fn code_hits(&mut self, query: &str) -> Vec<Hit> {
+        let query = query.trim();
+        let dir = self
+            .selected
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| expand(&self.root).display().to_string());
+        let changed = self
+            .hits_query
+            .lock()
+            .map(|last| last.as_str() != query)
+            .unwrap_or(false);
+        if changed {
+            if let Ok(mut guard) = self.hits_query.lock() {
+                *guard = query.to_string();
+            }
+            if let Ok(mut guard) = self.hits.lock() {
+                guard.clear();
+            }
+            if query.chars().count() >= 3 {
+                let hits = self.hits.clone();
+                let last = self.hits_query.clone();
+                let ctx = self.ctx.clone();
+                let needle = query.to_string();
+                std::thread::spawn(move || {
+                    let found = search_code(&dir, &needle);
+                    let current = last.lock().map(|q| q.clone()).unwrap_or_default();
+                    if current == needle {
+                        if let Ok(mut guard) = hits.lock() {
+                            *guard = found;
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+            }
+        }
+        self.hits.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn repo_paths(&self) -> Vec<PathBuf> {
         self.entries().into_iter().map(|r| r.path).collect()
     }
@@ -489,6 +560,91 @@ impl Repos {
         );
     }
 
+    /// Abre a janela de diff de um arquivo, lendo em thread.
+    pub(crate) fn load_diff(&mut self, file: &str, staged: bool, untracked: bool) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let slot = self.diff.clone();
+        let ctx = self.ctx.clone();
+        let file = file.to_string();
+        self.show_diff = true;
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(Diff {
+                file: file.clone(),
+                text: String::new(),
+                loading: true,
+            });
+        }
+        ctx.request_repaint();
+        std::thread::spawn(move || {
+            let dir = path.display().to_string();
+            let text = if untracked {
+                std::fs::read_to_string(path.join(&file))
+                    .map(|raw| {
+                        raw.lines()
+                            .take(600)
+                            .map(|line| format!("+{line}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_else(|err| format!("Falha ao ler {file}: {err}"))
+            } else {
+                let mut args: Vec<String> =
+                    vec!["-C".into(), dir, "diff".into(), "--no-color".into()];
+                if staged {
+                    args.push("--cached".into());
+                }
+                args.extend(["--".into(), file.clone()]);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                proc::run("git", &refs)
+                    .map(|raw| {
+                        if raw.trim().is_empty() {
+                            "Sem diferenças registradas".to_string()
+                        } else {
+                            raw
+                        }
+                    })
+                    .unwrap_or_else(|err| format!("{err:#}"))
+            };
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(Diff {
+                    file,
+                    text,
+                    loading: false,
+                });
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Descarta as alterações não commitadas de um arquivo; pede confirmação.
+    pub(crate) fn ask_discard(&mut self, file: &str, staged: bool) {
+        self.confirm = Some(ConfirmRequest {
+            heading: "Descartar as alterações deste arquivo?".to_string(),
+            body: format!(
+                "{file}\n\nO conteúdo volta para o último commit; o que não foi commitado é perdido."
+            ),
+            action: "Descartar".to_string(),
+            danger: true,
+        });
+        let mut steps = Vec::new();
+        if staged {
+            steps.push(vec![
+                "restore".to_string(),
+                "--staged".to_string(),
+                "--".to_string(),
+                file.to_string(),
+            ]);
+        }
+        steps.push(vec![
+            "restore".to_string(),
+            "--".to_string(),
+            file.to_string(),
+        ]);
+        self.pending_git = Some(("Descartar".to_string(), steps));
+    }
+
     fn say(&self, text: String) {
         if let Ok(mut guard) = self.message.lock() {
             *guard = Some(text);
@@ -619,6 +775,59 @@ fn compose_file(path: &Path) -> Option<&'static str> {
     .find(|name| path.join(name).is_file())
 }
 
+fn search_code(dir: &str, needle: &str) -> Vec<Hit> {
+    let Ok(raw) = proc::run(
+        "rg",
+        &[
+            "--json",
+            "--max-count",
+            "5",
+            "--max-filesize",
+            "1M",
+            "--",
+            needle,
+            dir,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for line in raw.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if value["type"] != "match" {
+            continue;
+        }
+        let data = &value["data"];
+        let Some(file) = data["path"]["text"].as_str() else {
+            continue;
+        };
+        let line_no = data["line_number"].as_u64().unwrap_or(1).max(1) as u32;
+        let text = data["lines"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        hits.push(Hit {
+            file: file.to_string(),
+            line: line_no,
+            text: elide(&text, 90),
+        });
+        if hits.len() >= 20 {
+            break;
+        }
+    }
+    hits
+}
+
+fn elide(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    text.chars().take(max).collect::<String>() + "…"
+}
+
 fn read_changes(path: &Path) -> Changes {
     let mut changes = Changes {
         path: path.display().to_string(),
@@ -634,7 +843,7 @@ fn read_changes(path: &Path) -> Changes {
                 if line.len() < 4 {
                     continue;
                 }
-                let code = line[..2].trim().to_string();
+                let code = line[..2].to_string();
                 let file = line[3..].to_string();
                 changes.files.push((code, file));
             }

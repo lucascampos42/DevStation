@@ -2,7 +2,7 @@
 //! abertos do escolhido. Tudo roda em thread; a UI só lê o último resultado.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -165,13 +165,33 @@ const RUN_FIELDS: &str =
     "databaseId,displayTitle,workflowName,headBranch,status,conclusion,url,createdAt";
 
 /// Última execução de CI de uma branch (`dono/nome`), se o gh conseguir dizer.
+/// Memoriza por 60 s: a tela reabre o mesmo repositório muitas vezes.
 pub(crate) fn last_run(repo: &str, branch: &str) -> Option<Run> {
-    gh_json::<Vec<Run>>(&[
+    let key = (repo.to_string(), branch.to_string());
+    let cache = runs_cache();
+    if let Ok(guard) = cache.lock()
+        && let Some((at, run)) = guard.get(&key)
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return run.clone();
+    }
+    let run = gh_json::<Vec<Run>>(&[
         "run", "list", "-R", repo, "--branch", branch, "--limit", "1", "--json", RUN_FIELDS,
     ])
     .ok()?
     .into_iter()
-    .next()
+    .next();
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (Instant::now(), run.clone()));
+    }
+    run
+}
+
+type RunCache = Mutex<HashMap<(String, String), (Instant, Option<Run>)>>;
+
+fn runs_cache() -> &'static RunCache {
+    static CACHE: OnceLock<RunCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[derive(Deserialize, Serialize, Clone)]

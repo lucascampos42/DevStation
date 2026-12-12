@@ -36,6 +36,58 @@ impl App {
                                 &mut self.alerts.enabled,
                                 "Avisar quando CPU, temperatura ou disco passarem do limite",
                             );
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Limiares")
+                                    .font(theme::ui(12.0))
+                                    .color(theme::faint()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("CPU acima de").color(theme::dim()));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.alerts.cpu_limit)
+                                        .range(50.0..=100.0)
+                                        .suffix("%"),
+                                );
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("temperatura acima de").color(theme::dim()));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.alerts.temp_limit)
+                                        .range(40.0..=110.0)
+                                        .suffix(" °C"),
+                                );
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("disco acima de").color(theme::dim()));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.alerts.disk_limit)
+                                        .range(50.0..=99.0)
+                                        .suffix("%"),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            if let Some(left) = self.alerts.muted_for() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Silenciado por mais {} min",
+                                        left.as_secs() / 60 + 1
+                                    ))
+                                    .font(theme::mono(11.0))
+                                    .color(theme::faint()),
+                                );
+                            } else if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Silenciar por 1 h").font(theme::ui(12.0)),
+                                    )
+                                    .corner_radius(8),
+                                )
+                                .on_hover_text(
+                                    "Os avisos do Monitor voltam sozinhos depois de 1 hora",
+                                )
+                                .clicked()
+                            {
+                                self.alerts.mute();
+                            }
                             ui.add_space(10.0);
                             self.repos.github.notifications_ui(ui);
                         });
@@ -96,6 +148,12 @@ impl App {
                                 .font(theme::mono(11.5))
                                 .color(theme::faint()),
                             );
+                        });
+                        section(ui, "Menus de desenvolvimento", |ui| {
+                            ui.checkbox(&mut self.show_github, "GitHub");
+                            ui.checkbox(&mut self.show_docker, "Docker");
+                            #[cfg(target_os = "linux")]
+                            ui.checkbox(&mut self.show_vms, "Máquinas virtuais (VMs)");
                         });
                         section(ui, "Idioma", |ui| {
                             ui.label(

@@ -6,6 +6,7 @@ mod format;
 mod modules;
 mod proc;
 mod settings;
+mod single;
 mod theme;
 #[cfg(target_os = "linux")]
 mod tray;
@@ -25,6 +26,10 @@ fn main() -> eframe::Result {
         }
         desktop::install();
     }
+    let Some(_guard) = single::acquire() else {
+        eprintln!("DevStation já está aberto.");
+        return Ok(());
+    };
     let app = Rc::new(RefCell::new(None::<app::App>));
     // O Wayland não esconde janela: para ir à bandeja ela é encerrada, e ao
     // reabrir nasce outra com o mesmo app e o mesmo contexto do egui.

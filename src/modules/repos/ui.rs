@@ -38,6 +38,9 @@ impl Repos {
         if self.show_clean {
             self.clean_window(&ctx);
         }
+        if self.show_diff {
+            self.diff_window(&ctx);
+        }
 
         let mut refresh = false;
         let mut reopen = false;
@@ -241,6 +244,48 @@ impl Repos {
 }
 
 impl Repos {
+    fn diff_window(&mut self, ctx: &egui::Context) {
+        let diff = self.diff.lock().ok().and_then(|guard| guard.clone());
+        let Some(diff) = diff else {
+            self.show_diff = false;
+            return;
+        };
+        egui::Window::new(format!("Diff · {}", diff.file))
+            .id(egui::Id::unique("repos-diff-window"))
+            .open(&mut self.show_diff)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(880.0)
+            .default_height(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                if diff.loading {
+                    ui.label(
+                        RichText::new("lendo diferenças…")
+                            .font(theme::ui(12.0))
+                            .color(theme::faint()),
+                    );
+                    return;
+                }
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for line in diff.text.lines() {
+                            let color = if line.starts_with('+') {
+                                theme::accent()
+                            } else if line.starts_with('-') {
+                                theme::danger()
+                            } else if line.starts_with("@@") {
+                                theme::accent()
+                            } else {
+                                theme::dim()
+                            };
+                            ui.label(RichText::new(line).font(theme::mono(11.5)).color(color));
+                        }
+                    });
+            });
+    }
+
     fn detail(&mut self, ui: &mut Ui, changes: &Changes) {
         ui.horizontal(|ui| {
             ui.label(
@@ -442,21 +487,26 @@ impl Repos {
                     .color(theme::dim()),
             );
         } else {
+            let mut job: Option<(String, Vec<Vec<String>>)> = None;
+            let mut diff: Option<(String, bool, bool)> = None;
+            let mut discard: Option<(String, bool)> = None;
             egui::ScrollArea::vertical()
                 .max_height(180.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (code, file) in changes.files.iter().take(80) {
+                        let staged = !code.starts_with(' ') && code != "??";
+                        let untracked = code == "??";
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 [28.0, 16.0],
                                 Label::new(
-                                    RichText::new(code)
+                                    RichText::new(code.trim())
                                         .font(theme::mono(10.5))
-                                        .color(code_color(code)),
+                                        .color(code_color(code.trim())),
                                 ),
                             );
-                            ui.add(
+                            let label = ui.add(
                                 Label::new(
                                     RichText::new(file)
                                         .font(theme::mono(11.0))
@@ -464,10 +514,64 @@ impl Repos {
                                 )
                                 .truncate(),
                             );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !untracked && ui.add(button("Descartar", true)).clicked() {
+                                    discard = Some((file.clone(), staged));
+                                }
+                                if staged {
+                                    if ui
+                                        .add(button("Unstage", false))
+                                        .on_hover_text(
+                                            "Tira do próximo commit; o arquivo continua alterado",
+                                        )
+                                        .clicked()
+                                    {
+                                        job = Some((
+                                            "Unstage".to_string(),
+                                            vec![vec![
+                                                "restore".to_string(),
+                                                "--staged".to_string(),
+                                                "--".to_string(),
+                                                file.clone(),
+                                            ]],
+                                        ));
+                                    }
+                                } else if ui
+                                    .add(button("Stage", false))
+                                    .on_hover_text("Marca este arquivo para o próximo commit")
+                                    .clicked()
+                                {
+                                    job = Some((
+                                        "Stage".to_string(),
+                                        vec![vec![
+                                            "add".to_string(),
+                                            "--".to_string(),
+                                            file.clone(),
+                                        ]],
+                                    ));
+                                }
+                                if ui
+                                    .add(button("Diff", false))
+                                    .on_hover_text("Ver as diferenças deste arquivo")
+                                    .clicked()
+                                {
+                                    diff = Some((file.clone(), staged, untracked));
+                                }
+                            });
+                            label.on_hover_text(file);
                         });
                         ui.add_space(2.0);
                     }
                 });
+            if let Some((label, steps)) = job {
+                self.run_git(&label, steps);
+            }
+            if let Some((file, staged, untracked)) = diff {
+                self.load_diff(&file, staged, untracked);
+            }
+            if let Some((file, staged)) = discard {
+                self.ask_discard(&file, staged);
+            }
         }
         ui.add_space(16.0);
 

@@ -36,23 +36,23 @@ impl Module {
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
-        Module::Repos,
-        Module::GitHub,
-        Module::Docker,
-        Module::Vms,
-        Module::History,
         Module::System,
         Module::Keyboard,
         Module::Rgb,
+        Module::Repos,
+        Module::GitHub,
+        Module::Docker,
+        Module::History,
+        Module::Vms,
     ];
     #[cfg(not(target_os = "linux"))]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
+        Module::Rgb,
         Module::Repos,
         Module::GitHub,
         Module::Docker,
         Module::History,
-        Module::Rgb,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -144,6 +144,9 @@ pub(crate) struct App {
     last_save: Instant,
     /// `ask`, `minimize` ou `quit`; mudável em Configurações.
     pub(crate) close_action: String,
+    pub(crate) show_github: bool,
+    pub(crate) show_docker: bool,
+    pub(crate) show_vms: bool,
     close_prompt: bool,
     close_remember: bool,
     /// Fechar de verdade, sem perguntar de novo.
@@ -191,7 +194,12 @@ impl App {
             history,
             rail_expanded,
             system_tab: 0,
-            alerts: crate::alerts::Alerts::new(settings.monitor_alerts),
+            alerts: crate::alerts::Alerts::new(
+                settings.monitor_alerts,
+                settings.alert_cpu,
+                settings.alert_temp,
+                settings.alert_disk,
+            ),
             system_titlebar: settings.system_titlebar,
             opened_decorated: settings.system_titlebar,
             check_updates,
@@ -201,6 +209,9 @@ impl App {
             palette_query: String::new(),
             palette_focus: false,
             close_action: settings.close_action.clone(),
+            show_github: settings.show_github,
+            show_docker: settings.show_docker,
+            show_vms: settings.show_vms,
             close_prompt: false,
             close_remember: false,
             quitting: false,
@@ -243,6 +254,9 @@ impl App {
             github_favorites: self.repos.github.favorites.clone(),
             editor: self.repos.editor.clone(),
             monitor_alerts: self.alerts.enabled,
+            alert_cpu: self.alerts.cpu_limit,
+            alert_temp: self.alerts.temp_limit,
+            alert_disk: self.alerts.disk_limit,
             check_updates: self
                 .check_updates
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -250,6 +264,9 @@ impl App {
             vm_backup_dir: self.vms.backup_dir.clone(),
             system_titlebar: self.system_titlebar,
             close_action: self.close_action.clone(),
+            show_github: self.show_github,
+            show_docker: self.show_docker,
+            show_vms: self.show_vms,
             rgb: self.rgb.saved.clone(),
         }
     }
@@ -347,10 +364,19 @@ impl eframe::App for App {
         self.palette();
         self.close_prompt();
         crate::ui::widgets::click_ripple(&self.ctx);
+        crate::ui::widgets::theme_sweep(&self.ctx);
     }
 
     /// Roda também com a janela minimizada ou coberta, quando `ui` não roda.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let minimized = self.ctx.input(|i| i.viewport().minimized == Some(true));
+        self.monitor.set_interval(if self.hidden || minimized {
+            15_000
+        } else if self.module == Module::Monitor {
+            1_000
+        } else {
+            3_000
+        });
         #[cfg(target_os = "linux")]
         self.watch_tray();
         self.watch_close();
@@ -400,6 +426,17 @@ impl App {
                 action: crate::ui::palette::Action::Session(key),
             });
         }
+        let query = self.palette_query.clone();
+        for hit in self.repos.code_hits(&query) {
+            items.push(crate::ui::palette::Item {
+                label: format!("{}:{}", short_path(&hit.file), hit.line),
+                detail: hit.text,
+                action: crate::ui::palette::Action::Code {
+                    file: hit.file,
+                    line: hit.line,
+                },
+            });
+        }
 
         let action = crate::ui::palette::show(
             &self.ctx,
@@ -422,6 +459,9 @@ impl App {
             Some(crate::ui::palette::Action::Session(key)) => {
                 self.module = Module::History;
                 self.history.select(&key);
+            }
+            Some(crate::ui::palette::Action::Code { file, line }) => {
+                self.repos.open_at(&file, line);
             }
             None => {}
         }
@@ -661,6 +701,16 @@ impl Textures {
         for id in &delta.free {
             self.whole.remove(id);
         }
+    }
+}
+
+/// Caminho curto para o painel de busca: duas últimas pastas e o arquivo.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.len() {
+        0 => path.to_string(),
+        1 => parts[0].to_string(),
+        n => parts[n - 2..].join("/"),
     }
 }
 

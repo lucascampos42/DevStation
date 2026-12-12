@@ -1,6 +1,7 @@
 //! Monitor do sistema: amostras em segundo plano e estado exibido na UI.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -39,6 +40,14 @@ pub(crate) struct DiskInfo {
     pub(crate) write_bps: u64,
 }
 
+/// Interface de rede, como o `ip -brief addr` mostra.
+#[derive(Clone, Default)]
+pub(crate) struct Iface {
+    pub(crate) name: String,
+    pub(crate) state: String,
+    pub(crate) addresses: Vec<String>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct PortInfo {
     pub(crate) proto: String,
@@ -71,6 +80,9 @@ pub(crate) struct Snapshot {
     pub(crate) swap_total: u64,
     pub(crate) gpus: Vec<GpuInfo>,
     pub(crate) disks: Vec<DiskInfo>,
+    pub(crate) ifaces: Vec<Iface>,
+    /// Servidores DNS de `/etc/resolv.conf`.
+    pub(crate) dns: Vec<String>,
     pub(crate) rx_bps: u64,
     pub(crate) tx_bps: u64,
     pub(crate) rx_total: u64,
@@ -86,6 +98,8 @@ pub(crate) struct Snapshot {
 
 pub(crate) struct Monitor {
     slot: Arc<Mutex<Option<Snapshot>>>,
+    /// Intervalo de amostragem em ms; a UI abaixa quando a tela não interessa.
+    speed: Arc<AtomicU64>,
     seen: u64,
     pub(crate) cpu_hist: VecDeque<f32>,
     pub(crate) mem_hist: VecDeque<f32>,
@@ -95,17 +109,33 @@ pub(crate) struct Monitor {
     pub(crate) show_cores: bool,
     pub(crate) show_procs: bool,
     pub(crate) show_ports: bool,
+    pub(crate) show_net: bool,
+    /// Filtro de nome/comando na janela de Processos.
+    pub(crate) proc_filter: String,
+    /// Ordena a janela de Processos por memória em vez de CPU.
+    pub(crate) proc_sort_mem: bool,
     /// PID aguardando o segundo clique de "Encerrar".
     pub(crate) confirm_kill: Option<u32>,
+    /// PID que já recebeu SIGTERM; o próximo clique manda SIGKILL.
+    pub(crate) force_kill: Option<u32>,
     pub(crate) kill_msg: Option<String>,
+    /// Janela de saúde SMART dos discos.
+    pub(crate) show_smart: bool,
+    /// Dispositivo aguardando a confirmação do `smartctl` via pkexec.
+    pub(crate) smart_device: Option<String>,
+    pub(crate) smart_request: Option<crate::ui::modals::ConfirmRequest>,
+    /// (dispositivo, saída do smartctl) da última consulta.
+    pub(crate) smart: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Monitor {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         let slot = Arc::new(Mutex::new(None));
-        sampler::spawn(slot.clone(), ctx);
+        let speed = Arc::new(AtomicU64::new(1000));
+        sampler::spawn(slot.clone(), ctx, speed.clone());
         Self {
             slot,
+            speed,
             seen: 0,
             cpu_hist: VecDeque::with_capacity(HISTORY),
             mem_hist: VecDeque::with_capacity(HISTORY),
@@ -115,9 +145,22 @@ impl Monitor {
             show_cores: false,
             show_procs: false,
             show_ports: false,
+            show_net: false,
+            proc_filter: String::new(),
+            proc_sort_mem: false,
             confirm_kill: None,
+            force_kill: None,
             kill_msg: None,
+            show_smart: false,
+            smart_device: None,
+            smart_request: None,
+            smart: Arc::default(),
         }
+    }
+
+    /// 1 s no Monitor, 3 s nos outros módulos, 15 s com a janela escondida.
+    pub(crate) fn set_interval(&self, ms: u64) {
+        self.speed.store(ms.clamp(250, 60_000), Ordering::Relaxed);
     }
 
     pub(crate) fn core_count(&self) -> usize {

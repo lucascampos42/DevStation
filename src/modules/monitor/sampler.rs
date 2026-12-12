@@ -1,18 +1,18 @@
 //! Thread de amostragem: dona dos tipos do `sysinfo` e publica `Snapshot`s.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
 use sysinfo::{Components, Disks, Gpus, Networks, ProcessesToUpdate, System};
 
-use super::{CpuInfo, DiskInfo, GpuInfo, PortInfo, ProcInfo, Snapshot};
+use super::{CpuInfo, DiskInfo, GpuInfo, Iface, PortInfo, ProcInfo, Snapshot};
 
-const INTERVAL: Duration = Duration::from_secs(1);
 /// `ss` custa mais caro que o resto; portas bastam a cada 5 amostras.
 const PORTS_EVERY: u64 = 5;
 
-pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
+pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, speed: Arc<AtomicU64>) {
     std::thread::spawn(move || {
         let mut sys = match System::new_all() {
             Ok(sys) => sys,
@@ -37,6 +37,8 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
         let mut comps = Components::new_with_refreshed_list().ok();
         let mut gpus = Gpus::new_with_refreshed_list().ok();
         let mut ports = Vec::new();
+        let mut ifaces = Vec::new();
+        let mut dns = Vec::new();
         let mut seq = 0u64;
         let mut rapl = Rapl::default();
 
@@ -60,6 +62,8 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
             seq += 1;
             if seq == 1 || seq.is_multiple_of(PORTS_EVERY) {
                 ports = read_ports();
+                ifaces = read_ifaces();
+                dns = read_dns();
             }
             let mut snapshot = collect(
                 seq,
@@ -68,20 +72,43 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context) {
                 disks.as_ref(),
                 comps.as_ref(),
                 gpus.as_ref(),
-                &ports,
+                Extras {
+                    ports: &ports,
+                    ifaces: &ifaces,
+                    dns: &dns,
+                },
             );
             snapshot.cpu_watts = rapl.watts();
             publish(&slot, snapshot);
             ctx.request_repaint();
-            std::thread::sleep(INTERVAL);
+            sleep_interval(&speed);
         }
     });
+}
+
+/// Dorme em passos curtos para reagir à troca de tela sem amostrar demais.
+fn sleep_interval(speed: &AtomicU64) {
+    let interval = Duration::from_millis(speed.load(Ordering::Relaxed));
+    let mut left = interval;
+    while !left.is_zero() {
+        let step = left.min(Duration::from_millis(250));
+        std::thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
 }
 
 fn publish(slot: &Arc<Mutex<Option<Snapshot>>>, snapshot: Snapshot) {
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(snapshot);
     }
+}
+
+/// Dados lidos a cada 5 amostras, agrupados para não inflar `collect`.
+#[derive(Clone, Copy)]
+struct Extras<'a> {
+    ports: &'a [PortInfo],
+    ifaces: &'a [Iface],
+    dns: &'a [String],
 }
 
 fn collect(
@@ -91,7 +118,7 @@ fn collect(
     disks: Option<&Disks>,
     comps: Option<&Components>,
     gpus: Option<&Gpus>,
-    ports: &[PortInfo],
+    extras: Extras<'_>,
 ) -> Snapshot {
     let cores: Vec<CpuInfo> = sys
         .cpus()
@@ -178,10 +205,47 @@ fn collect(
             .collect()
     });
 
-    let mut procs: Vec<ProcInfo> = sys
+    let procs = collect_procs(sys);
+
+    Snapshot {
+        seq,
+        error: None,
+        cpu: sys.global_cpu_usage(),
+        cores,
+        mem_used: sys.used_memory(),
+        mem_total: sys.total_memory(),
+        swap_used: sys.used_swap(),
+        swap_total: sys.total_swap(),
+        gpus,
+        disks,
+        ifaces: extras.ifaces.to_vec(),
+        dns: extras.dns.to_vec(),
+        rx_bps,
+        tx_bps,
+        rx_total,
+        tx_total,
+        temps,
+        procs,
+        ports: extras.ports.to_vec(),
+        uptime: System::uptime().unwrap_or_default(),
+        load: System::load_average()
+            .map(|load| (load.one, load.five, load.fifteen))
+            .unwrap_or_default(),
+        cpu_watts: None,
+    }
+}
+
+/// Top por CPU mais top por memória: um processo parado que come RAM não some.
+fn collect_procs(sys: &System) -> Vec<ProcInfo> {
+    let rows: Vec<(u32, f32, u64)> = sys
         .processes()
-        .values()
-        .filter(|process| process.cpu_usage() >= 0.1)
+        .iter()
+        .map(|(pid, process)| (pid.as_u32(), process.cpu_usage(), process.memory()))
+        .collect();
+    let ids = pick_proc_ids(rows);
+    let mut procs: Vec<ProcInfo> = ids
+        .into_iter()
+        .filter_map(|pid| sys.process(sysinfo::Pid::from_u32(pid)))
         .map(|process| {
             let cmd = process
                 .cmd()
@@ -199,32 +263,20 @@ fn collect(
         })
         .collect();
     procs.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-    procs.truncate(60);
+    procs
+}
 
-    Snapshot {
-        seq,
-        error: None,
-        cpu: sys.global_cpu_usage(),
-        cores,
-        mem_used: sys.used_memory(),
-        mem_total: sys.total_memory(),
-        swap_used: sys.used_swap(),
-        swap_total: sys.total_swap(),
-        gpus,
-        disks,
-        rx_bps,
-        tx_bps,
-        rx_total,
-        tx_total,
-        temps,
-        procs,
-        ports: ports.to_vec(),
-        uptime: System::uptime().unwrap_or_default(),
-        load: System::load_average()
-            .map(|load| (load.one, load.five, load.fifteen))
-            .unwrap_or_default(),
-        cpu_watts: None,
+/// Até 60 por CPU e até 20 por memória, sem repetir PID.
+fn pick_proc_ids(mut rows: Vec<(u32, f32, u64)>) -> Vec<u32> {
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut ids: Vec<u32> = rows.iter().take(60).map(|row| row.0).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+    for (pid, _, _) in rows.iter().take(20) {
+        if !ids.contains(pid) {
+            ids.push(*pid);
+        }
     }
+    ids
 }
 
 /// Energia acumulada do pacote da CPU (Intel e AMD expõem `intel-rapl:0`).
@@ -316,6 +368,43 @@ fn parse_ss_process(line: &str) -> (String, u32) {
     (name.to_string(), pid)
 }
 
+/// `ip -brief addr`: "wlan0 UP 192.168.0.5/24 fe80::1/64".
+fn read_ifaces() -> Vec<Iface> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let Ok(out) = crate::proc::output("ip", &["-brief", "addr", "show"]) else {
+        return Vec::new();
+    };
+    parse_ifaces(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_ifaces(raw: &str) -> Vec<Iface> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?.to_string();
+            let state = fields.next()?.to_string();
+            Some(Iface {
+                name,
+                state,
+                addresses: fields.map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+fn read_dns() -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string("/etc/resolv.conf") else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| line.trim().strip_prefix("nameserver "))
+        .map(|server| server.trim().to_string())
+        .filter(|server| !server.is_empty())
+        .collect()
+}
+
 /// Lê temperatura e hotspot da GPU via `/sys/class/hwmon` pelo endereço PCI.
 #[cfg(target_os = "linux")]
 fn gpu_hwmon(pci_addr: &str) -> (Option<f32>, Option<f32>, Option<f32>) {
@@ -373,6 +462,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_ip_brief_lines() {
+        let raw = "lo UNKNOWN 127.0.0.1/8 ::1/128\n\
+                   wlan0 UP 192.168.0.5/24 fe80::1234/64\n\
+                   wg0 UNKNOWN 10.8.0.2/24\n";
+        let ifaces = parse_ifaces(raw);
+        assert_eq!(ifaces.len(), 3);
+        assert_eq!(ifaces[1].name, "wlan0");
+        assert_eq!(ifaces[1].state, "UP");
+        assert_eq!(ifaces[1].addresses, vec!["192.168.0.5/24", "fe80::1234/64"]);
+        assert!(ifaces[2].addresses.contains(&"10.8.0.2/24".to_string()));
+    }
+
+    #[test]
+    fn keeps_top_cpu_and_memory_processes() {
+        let mut rows: Vec<(u32, f32, u64)> =
+            (0..80).map(|pid| (pid, 80.0 - pid as f32, 1)).collect();
+        // PID 100 é ocioso, mas o que mais come memória.
+        rows.push((100, 0.0, 9_000_000));
+        let ids = pick_proc_ids(rows);
+        assert!(ids.contains(&0));
+        assert!(ids.contains(&100));
+        assert!(ids.len() <= 81);
+    }
+
+    #[test]
     fn energy_delta_handles_wraparound() {
         assert_eq!(energy_delta(100, 250, 1000), 150);
         assert_eq!(energy_delta(900, 50, 1000), 150);
@@ -408,7 +522,19 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         sys.refresh_cpu_all();
         let disks = Disks::new_with_refreshed_list().ok();
-        let snap = collect(1, &sys, None, disks.as_ref(), None, None, &[]);
+        let snap = collect(
+            1,
+            &sys,
+            None,
+            disks.as_ref(),
+            None,
+            None,
+            Extras {
+                ports: &[],
+                ifaces: &[],
+                dns: &[],
+            },
+        );
         assert_eq!(snap.seq, 1);
         assert!(!snap.cores.is_empty());
         assert!(snap.mem_total > 0);

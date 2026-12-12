@@ -5,18 +5,33 @@ use std::time::{Duration, Instant};
 use crate::format::fmt_bytes;
 use crate::modules::monitor::{Snapshot, pct};
 
-const CPU_LIMIT: f32 = 90.0;
-const TEMP_LIMIT: f32 = 85.0;
-const DISK_LIMIT: f32 = 90.0;
 const COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-// shortcut: limiares fixos no código; mover para settings se alguém pedir.
-#[derive(Default)]
 pub(crate) struct Alerts {
     pub(crate) enabled: bool,
+    pub(crate) cpu_limit: f32,
+    pub(crate) temp_limit: f32,
+    pub(crate) disk_limit: f32,
+    /// "Silenciar por 1 h": os avisos voltam sozinhos ao vencer.
+    muted_until: Option<Instant>,
     cpu: Option<Instant>,
     temp: Option<Instant>,
     disk: Option<Instant>,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cpu_limit: 90.0,
+            temp_limit: 85.0,
+            disk_limit: 90.0,
+            muted_until: None,
+            cpu: None,
+            temp: None,
+            disk: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,18 +42,30 @@ enum Kind {
 }
 
 impl Alerts {
-    pub(crate) fn new(enabled: bool) -> Self {
+    pub(crate) fn new(enabled: bool, cpu: f32, temp: f32, disk: f32) -> Self {
         Self {
             enabled,
+            cpu_limit: cpu,
+            temp_limit: temp,
+            disk_limit: disk,
             ..Self::default()
         }
     }
 
+    pub(crate) fn mute(&mut self) {
+        self.muted_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+    }
+
+    pub(crate) fn muted_for(&self) -> Option<Duration> {
+        self.muted_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+    }
+
     pub(crate) fn check(&mut self, snap: &Snapshot) {
-        if !self.enabled || snap.error.is_some() {
+        if !self.enabled || snap.error.is_some() || self.muted_for().is_some() {
             return;
         }
-        for (kind, title, body) in issues(snap) {
+        for (kind, title, body) in issues(snap, self.cpu_limit, self.temp_limit, self.disk_limit) {
             let last = match kind {
                 Kind::Cpu => &mut self.cpu,
                 Kind::Temp => &mut self.temp,
@@ -53,9 +80,14 @@ impl Alerts {
     }
 }
 
-fn issues(snap: &Snapshot) -> Vec<(Kind, &'static str, String)> {
+fn issues(
+    snap: &Snapshot,
+    cpu_limit: f32,
+    temp_limit: f32,
+    disk_limit: f32,
+) -> Vec<(Kind, &'static str, String)> {
     let mut out = Vec::new();
-    if snap.cpu >= CPU_LIMIT {
+    if snap.cpu >= cpu_limit {
         out.push((
             Kind::Cpu,
             "CPU alta",
@@ -66,7 +98,7 @@ fn issues(snap: &Snapshot) -> Vec<(Kind, &'static str, String)> {
         .temps
         .iter()
         .max_by(|a, b| a.1.total_cmp(&b.1))
-        .filter(|(_, temperature)| *temperature >= TEMP_LIMIT)
+        .filter(|(_, temperature)| *temperature >= temp_limit)
     {
         out.push((
             Kind::Temp,
@@ -78,7 +110,7 @@ fn issues(snap: &Snapshot) -> Vec<(Kind, &'static str, String)> {
         .disks
         .iter()
         .filter(|disk| !is_ephemeral_mount(disk))
-        .find(|disk| pct(disk.used, disk.total) >= DISK_LIMIT)
+        .find(|disk| pct(disk.used, disk.total) >= disk_limit)
     {
         out.push((
             Kind::Disk,
@@ -120,7 +152,10 @@ mod tests {
             total: 100,
             ..DiskInfo::default()
         });
-        let kinds: Vec<Kind> = issues(&snap).into_iter().map(|(kind, ..)| kind).collect();
+        let kinds: Vec<Kind> = issues(&snap, 90.0, 85.0, 90.0)
+            .into_iter()
+            .map(|(kind, ..)| kind)
+            .collect();
         assert_eq!(kinds, vec![Kind::Cpu, Kind::Temp, Kind::Disk]);
 
         snap.cpu = 10.0;
@@ -133,7 +168,26 @@ mod tests {
             total: 100,
             ..DiskInfo::default()
         });
-        assert!(issues(&snap).is_empty());
-        assert!(issues(&snap).is_empty());
+        assert!(issues(&snap, 90.0, 85.0, 90.0).is_empty());
+    }
+
+    #[test]
+    fn custom_limits_change_the_trigger() {
+        let snap = Snapshot {
+            cpu: 60.0,
+            ..Snapshot::default()
+        };
+        assert!(issues(&snap, 90.0, 85.0, 90.0).is_empty());
+        assert_eq!(issues(&snap, 50.0, 85.0, 90.0).len(), 1);
+    }
+
+    #[test]
+    fn defaults_cover_settings_fallbacks() {
+        let alerts = Alerts::default();
+        assert_eq!(
+            (alerts.cpu_limit, alerts.temp_limit, alerts.disk_limit),
+            (90.0, 85.0, 90.0)
+        );
+        assert!(alerts.enabled);
     }
 }

@@ -30,6 +30,10 @@ pub struct Settings {
     pub editor: String,
     /// Avisos do Monitor (CPU, temperatura, disco).
     pub monitor_alerts: bool,
+    /// Limiares dos avisos do Monitor, em % ou °C.
+    pub alert_cpu: f32,
+    pub alert_temp: f32,
+    pub alert_disk: f32,
     /// Procurar versão nova nas releases do GitHub.
     pub check_updates: bool,
     /// Última versão já avisada, para não repetir a notificação.
@@ -42,6 +46,12 @@ pub struct Settings {
     pub close_action: String,
     /// Aparência do RGB do PC e se ela volta ao abrir o app.
     pub rgb: crate::modules::rgb::Saved,
+    /// Exibe o módulo GitHub no menu lateral.
+    pub show_github: bool,
+    /// Exibe o módulo Docker no menu lateral.
+    pub show_docker: bool,
+    /// Exibe o módulo Máquinas virtuais no menu lateral (apenas Linux).
+    pub show_vms: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,12 +96,18 @@ impl Default for Settings {
             github_favorites: Vec::new(),
             editor: "code".to_string(),
             monitor_alerts: true,
+            alert_cpu: 90.0,
+            alert_temp: 85.0,
+            alert_disk: 90.0,
             check_updates: true,
             update_notified: String::new(),
             vm_backup_dir: "~/VMs/backup".to_string(),
             system_titlebar: false,
             close_action: "ask".to_string(),
             rgb: Default::default(),
+            show_github: true,
+            show_docker: true,
+            show_vms: true,
         }
     }
 }
@@ -146,12 +162,18 @@ mod tests {
             github_favorites: Vec::new(),
             editor: "zed".to_string(),
             monitor_alerts: false,
+            alert_cpu: 80.0,
+            alert_temp: 75.0,
+            alert_disk: 85.0,
             check_updates: false,
             update_notified: "0.2.0".to_string(),
             vm_backup_dir: "/tmp/vms".to_string(),
             system_titlebar: true,
             close_action: "minimize".to_string(),
             rgb: Default::default(),
+            show_github: true,
+            show_docker: true,
+            show_vms: true,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

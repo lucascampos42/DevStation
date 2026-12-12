@@ -37,9 +37,17 @@ impl App {
                     }
                     ui.add_space(12.0);
                     for (index, module) in Module::ALL.iter().copied().enumerate() {
-                        // Separa operação (monitor, repos, docker) de histórico e manutenção.
-                        // Antes do Histórico: a posição muda com os módulos do Linux.
-                        if module == Module::History {
+                        let visible = match module {
+                            Module::GitHub => self.show_github,
+                            Module::Docker => self.show_docker,
+                            Module::Vms => cfg!(target_os = "linux") && self.show_vms,
+                            _ => true,
+                        };
+                        if !visible {
+                            continue;
+                        }
+                        // Separa sistema/periféricos de desenvolvimento, e VMs em bloco próprio.
+                        if module == Module::Repos || module == Module::Vms {
                             let (rect, _) = ui
                                 .allocate_exact_size(egui::vec2(inner * 0.55, 1.0), Sense::hover());
                             ui.painter().hline(
@@ -144,6 +152,7 @@ impl App {
                             let ctx = self.ctx.clone();
                             ctx.set_theme(self.theme);
                             theme::apply_palette(&ctx, theme::resolve(&ctx, self.theme));
+                            crate::ui::widgets::trigger_theme_sweep(&ctx);
                         }
                         if self.module == Module::Monitor {
                             ui.add_space(10.0);
