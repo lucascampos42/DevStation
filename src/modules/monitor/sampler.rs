@@ -316,17 +316,57 @@ fn energy_delta(prev: u64, now: u64, range: u64) -> u64 {
 }
 
 fn read_ports() -> Vec<PortInfo> {
-    let Ok(out) = crate::proc::output("ss", &["-tulpnH"]) else {
-        return Vec::new();
+    let mut ports: Vec<PortInfo> = if cfg!(target_os = "windows") {
+        let Ok(out) = crate::proc::output("netstat", &["-ano"]) else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(parse_netstat_line)
+            .collect()
+    } else {
+        let Ok(out) = crate::proc::output("ss", &["-tulpnH"]) else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(parse_ss_line)
+            .collect()
     };
-    let mut ports: Vec<PortInfo> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(parse_ss_line)
-        .collect();
     ports.sort_by(|a, b| (a.port, &a.proto).cmp(&(b.port, &b.proto)));
     // IPv4 e IPv6 do mesmo socket aparecem duas vezes; uma linha basta.
     ports.dedup_by(|a, b| a.port == b.port && a.proto == b.proto && a.pid == b.pid);
     ports
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_netstat_line(line: &str) -> Option<PortInfo> {
+    let mut fields = line.split_whitespace();
+    let proto = fields.next()?.to_ascii_lowercase();
+    if proto != "tcp" && proto != "udp" {
+        return None;
+    }
+    let local = fields.next()?;
+    let (address, port) = local.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    let _foreign = fields.next()?;
+    let third = fields.next()?;
+    let pid_str = if proto == "tcp" {
+        if !third.eq_ignore_ascii_case("LISTENING") {
+            return None;
+        }
+        fields.next()?
+    } else {
+        third
+    };
+    let pid: u32 = pid_str.parse().ok()?;
+    Some(PortInfo {
+        proto,
+        port,
+        address: address.to_string(),
+        process: String::new(),
+        pid,
+    })
 }
 
 fn parse_ss_line(line: &str) -> Option<PortInfo> {
@@ -513,6 +553,26 @@ mod tests {
         assert_eq!(port.port, 8080);
         assert_eq!(port.process, "");
         assert_eq!(port.pid, 0);
+    }
+
+    #[test]
+    fn parses_netstat_lines() {
+        let tcp = "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1234";
+        let port = parse_netstat_line(tcp).unwrap();
+        assert_eq!(
+            (port.proto.as_str(), port.port, port.pid),
+            ("tcp", 135, 1234)
+        );
+
+        let udp = "  UDP    [::]:5353              *:*                                    5678";
+        let port = parse_netstat_line(udp).unwrap();
+        assert_eq!(
+            (port.proto.as_str(), port.port, port.pid),
+            ("udp", 5353, 5678)
+        );
+
+        let estab = "  TCP    192.168.0.5:51234      1.1.1.1:443            ESTABLISHED     999";
+        assert!(parse_netstat_line(estab).is_none());
     }
 
     #[test]
