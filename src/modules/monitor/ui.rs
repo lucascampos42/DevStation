@@ -159,7 +159,7 @@ fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
                 14,
                 theme::accent().gamma_multiply(0.14),
             );
-            crate::ui::widgets::brackets(ui.painter(), rect);
+            crate::ui::widgets::brackets(ui.painter(), rect, 10.0);
         },
     );
 }

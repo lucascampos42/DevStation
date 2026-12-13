@@ -23,7 +23,6 @@ pub(crate) enum Module {
     GitHub,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Vms,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Keyboard,
     Rgb,
     History,
@@ -32,7 +31,7 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    /// Sistema (pacman, flatpak, journal, systemd), VMs (libvirt) e Teclado (hidraw) só existem no Linux.
+    /// Sistema (pacman, flatpak, journal, systemd) e VMs (libvirt) só existem no Linux.
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
@@ -48,6 +47,7 @@ impl Module {
     #[cfg(not(target_os = "linux"))]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
+        Module::Keyboard,
         Module::Rgb,
         Module::Repos,
         Module::GitHub,

@@ -5,23 +5,24 @@
 //! protocolo vem da documentação do aulactl e do PeriHub (MIT) e do AulaControl
 //! (Apache-2.0). Nada aqui manda calibração, macro, reset ou firmware.
 
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::path::PathBuf;
+use std::ffi::{CStr, CString};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use eframe::egui;
+use hidapi::{HidApi, HidDevice};
 
 mod layout;
 mod ui;
+mod wired;
 
 use layout::{FN, KEYS};
 
-const HID_ID: &str = "HID_ID=0003:00002E3C:0000C365";
+const VENDOR: u16 = 0x2E3C;
+const PRODUCT: u16 = 0xC365;
 /// Página de uso FF1B: a interface de configuração. As outras carregam as teclas digitadas.
-const CONFIG_DESCRIPTOR: [u8; 3] = [0x06, 0x1B, 0xFF];
+const CONFIG_PAGE: u16 = 0xFF1B;
 
 /// Número do relatório e mais 63 bytes.
 const REPORT: usize = 64;
@@ -138,6 +139,8 @@ enum Change {
     Map(Vec<usize>, Option<[u8; 4]>),
     /// Cor das marcadas e das demais; `None` mantém as demais como estão.
     Color(Vec<usize>, [u8; 3], Option<[u8; 3]>),
+    /// Iluminação de um teclado comum.
+    Wired(&'static wired::Model, wired::Order),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -239,6 +242,8 @@ fn factory(key: &layout::Key) -> [u8; 4] {
 #[derive(Default)]
 struct State {
     board: Option<Board>,
+    /// Teclado comum, quando há um conhecido.
+    other: Option<&'static wired::Model>,
     message: Option<String>,
     denied: bool,
     busy: bool,
@@ -257,6 +262,7 @@ pub(crate) struct Keyboard {
     action: Option<[u8; 4]>,
     color: [u8; 3],
     rest: Option<[u8; 3]>,
+    wired: ui::Wired,
     ctx: egui::Context,
 }
 
@@ -278,6 +284,7 @@ impl Keyboard {
             action: None,
             color: [255, 0, 0],
             rest: Some([255; 3]),
+            wired: ui::Wired::default(),
             ctx,
         }
     }
@@ -303,13 +310,21 @@ impl Keyboard {
         let state = self.state.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let result = change.as_ref().map_or(Ok(None), |change| {
-                apply(change).map(|()| Some("Aplicado e conferido no teclado.".to_string()))
-            });
-            let board = read();
+            let api = HidApi::new().context("falha ao procurar teclados USB");
+            let result = match (&api, &change) {
+                (Ok(api), Some(Change::Wired(model, order))) => wired::apply(api, model, order)
+                    .map(|()| Some("Enviado ao teclado.".to_string())),
+                (Ok(api), Some(change)) => apply(api, change)
+                    .map(|()| Some("Aplicado e conferido no teclado.".to_string())),
+                _ => Ok(None),
+            };
+            let other = api.as_ref().ok().and_then(wired::find);
+            let board = api.and_then(|api| read(&api));
             if let Ok(mut state) = state.lock() {
                 state.busy = false;
-                state.denied = board.as_ref().is_err_and(is_denied);
+                state.denied =
+                    board.as_ref().is_err_and(is_denied) || result.as_ref().is_err_and(is_denied);
+                state.other = other;
                 state.message = match (&result, &board) {
                     (Err(err), _) | (_, Err(err)) => Some(format!("Falha: {err:#}")),
                     (Ok(message), Ok(_)) => message.clone(),
@@ -322,41 +337,25 @@ impl Keyboard {
 }
 
 fn is_denied(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<std::io::Error>()
-        .is_some_and(|err| err.kind() == ErrorKind::PermissionDenied)
+    // A hidapi só entrega o erro de abertura como texto.
+    format!("{err:#}").contains("os error 13")
 }
 
-/// Nome do teclado e o `/dev/hidrawN` da interface de configuração.
-fn find() -> Option<(String, PathBuf)> {
-    std::fs::read_dir("/sys/class/hidraw")
-        .ok()?
-        .flatten()
-        .find_map(|entry| {
-            let device = entry.path().join("device");
-            let uevent = std::fs::read_to_string(device.join("uevent")).ok()?;
-            let descriptor = std::fs::read(device.join("report_descriptor")).ok()?;
-            if !uevent.lines().any(|line| line == HID_ID)
-                || !descriptor.starts_with(&CONFIG_DESCRIPTOR)
-            {
-                return None;
-            }
-            let name = uevent
-                .lines()
-                .find_map(|line| line.strip_prefix("HID_NAME="))?;
-            Some((
-                name.trim().to_string(),
-                PathBuf::from("/dev").join(entry.file_name()),
-            ))
+/// Nome do teclado e o caminho da interface de configuração.
+fn find(api: &HidApi) -> Option<(String, CString)> {
+    api.device_list()
+        .find(|d| {
+            d.vendor_id() == VENDOR && d.product_id() == PRODUCT && d.usage_page() == CONFIG_PAGE
+        })
+        .map(|d| {
+            let name = d.product_string().unwrap_or("Teclado").trim();
+            (name.to_string(), d.path().to_owned())
         })
 }
 
-fn open(path: &PathBuf) -> anyhow::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true);
-    // O_NONBLOCK. shortcut: valor de x86 e ARM, usar a crate libc se entrar MIPS ou SPARC.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, 0o4000);
-    Ok(options.open(path)?)
+fn open(api: &HidApi, path: &CStr) -> anyhow::Result<HidDevice> {
+    api.open_path(path)
+        .context("não foi possível abrir o teclado")
 }
 
 fn request(command: u8, second: u8) -> [u8; REPORT] {
@@ -366,36 +365,35 @@ fn request(command: u8, second: u8) -> [u8; REPORT] {
 }
 
 /// Próxima resposta a `command` dentro do prazo; pula relatórios espontâneos.
-fn answer(file: &mut File, command: u8, wait: Duration) -> anyhow::Result<Option<[u8; REPORT]>> {
+fn answer(file: &HidDevice, command: u8, wait: Duration) -> anyhow::Result<Option<[u8; REPORT]>> {
     let end = Instant::now() + wait;
-    while Instant::now() < end {
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
         let mut report = [0; REPORT];
-        match file.read(&mut report) {
-            Ok(REPORT) if report[..2] == [REPORT_ID, command] => return Ok(Some(report)),
-            Ok(_) => {}
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Err(err) => return Err(err.into()),
+        let size = file.read_timeout(&mut report, left.as_millis() as i32 + 1)?;
+        if size == REPORT && report[..2] == [REPORT_ID, command] {
+            return Ok(Some(report));
         }
     }
-    Ok(None)
 }
 
-fn ask(file: &mut File, frame: &[u8; REPORT]) -> anyhow::Result<[u8; REPORT]> {
-    file.write_all(frame)?;
+fn ask(file: &HidDevice, frame: &[u8; REPORT]) -> anyhow::Result<[u8; REPORT]> {
+    file.write(frame)?;
     answer(file, frame[1], TIMEOUT)?.context("o teclado não respondeu")
 }
 
 /// Uma leitura devolve a tabela inteira em páginas numeradas.
 fn read_table(
-    file: &mut File,
+    file: &HidDevice,
     command: u8,
     selector: u8,
     len: usize,
     page: usize,
 ) -> anyhow::Result<Vec<u8>> {
-    file.write_all(&request(command, 0x80 | selector))?;
+    file.write(&request(command, 0x80 | selector))?;
     let mut table = Vec::with_capacity(len);
     while table.len() < len {
         let report = answer(file, command, TIMEOUT)?.context("o teclado não respondeu")?;
@@ -412,7 +410,7 @@ fn read_table(
 }
 
 fn write_table(
-    file: &mut File,
+    file: &HidDevice,
     command: u8,
     selector: u8,
     table: &[u8],
@@ -428,12 +426,12 @@ fn write_table(
     Ok(())
 }
 
-fn read_light(file: &mut File) -> anyhow::Result<Light> {
+fn read_light(file: &HidDevice) -> anyhow::Result<Light> {
     Light::parse(&ask(file, &request(LIGHT, 1))?)
 }
 
-fn write_light(file: &mut File, light: &Light) -> anyhow::Result<()> {
-    file.write_all(&light.frame())?;
+fn write_light(file: &HidDevice, light: &Light) -> anyhow::Result<()> {
+    file.write(&light.frame())?;
     // Se vier confirmação, ela tem o mesmo comando da leitura seguinte.
     while answer(file, LIGHT, ACK)?.is_some() {}
     ensure!(
@@ -443,7 +441,7 @@ fn write_light(file: &mut File, light: &Light) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_trigger(file: &mut File, index: usize) -> anyhow::Result<Trigger> {
+fn read_trigger(file: &HidDevice, index: usize) -> anyhow::Result<Trigger> {
     let mut frame = request(TRIGGER, 0);
     frame[5..9].copy_from_slice(&[
         0x18,
@@ -454,12 +452,12 @@ fn read_trigger(file: &mut File, index: usize) -> anyhow::Result<Trigger> {
     Trigger::parse(&ask(file, &frame)?, index)
 }
 
-fn read_map(file: &mut File) -> anyhow::Result<Vec<u8>> {
+fn read_map(file: &HidDevice) -> anyhow::Result<Vec<u8>> {
     read_table(file, KEYMAP, 0, MAP_LEN, MAP_PAGE)
 }
 
 /// Conjunto de cores em uso e o conteúdo dele.
-fn read_colors(file: &mut File) -> anyhow::Result<(u8, Vec<u8>)> {
+fn read_colors(file: &HidDevice) -> anyhow::Result<(u8, Vec<u8>)> {
     let slot = ask(file, &request(COLORS, 0x20))?[2];
     ensure!(slot < 2, "conjunto de cores {slot} desconhecido");
     Ok((
@@ -479,13 +477,13 @@ fn identity(report: &[u8; REPORT]) -> Option<(String, String)> {
 }
 
 /// Abre o teclado e confere a plataforma antes de qualquer outra coisa.
-fn connect(path: &PathBuf) -> anyhow::Result<(File, String, String)> {
-    let mut file = open(path)?;
-    file.write_all(&request(DEVICE_INFO, 0))?;
+fn connect(api: &HidApi, path: &CStr) -> anyhow::Result<(HidDevice, String, String)> {
+    let file = open(api, path)?;
+    file.write(&request(DEVICE_INFO, 0))?;
     // Duas respostas, em qualquer ordem: modelo e data do firmware.
     let mut found = None;
     for _ in 0..2 {
-        if let Some(report) = answer(&mut file, DEVICE_INFO, TIMEOUT)? {
+        if let Some(report) = answer(&file, DEVICE_INFO, TIMEOUT)? {
             found = found.or(identity(&report));
         }
     }
@@ -495,19 +493,19 @@ fn connect(path: &PathBuf) -> anyhow::Result<(File, String, String)> {
 }
 
 /// `None` quando não há teclado compatível ligado.
-fn read() -> anyhow::Result<Option<Board>> {
-    let Some((name, path)) = find() else {
+fn read(api: &HidApi) -> anyhow::Result<Option<Board>> {
+    let Some((name, path)) = find(api) else {
         return Ok(None);
     };
-    let (mut file, product, firmware) = connect(&path)?;
-    let light = read_light(&mut file)?;
+    let (file, product, firmware) = connect(api, &path)?;
+    let light = read_light(&file)?;
     let keys = if product == K686_BR {
         let triggers = KEYS
             .iter()
-            .map(|key| read_trigger(&mut file, key.index))
+            .map(|key| read_trigger(&file, key.index))
             .collect::<anyhow::Result<_>>()?;
-        let map = read_map(&mut file)?;
-        let (color_slot, colors) = read_colors(&mut file)?;
+        let map = read_map(&file)?;
+        let (color_slot, colors) = read_colors(&file)?;
         Some(Keys {
             triggers,
             map,
@@ -557,15 +555,16 @@ fn painted(current: &[u8], keys: &[usize], color: [u8; 3], rest: Option<[u8; 3]>
     table
 }
 
-fn apply(change: &Change) -> anyhow::Result<()> {
-    let (_, path) = find().context("teclado desconectado")?;
-    let (mut file, product, _) = connect(&path)?;
-    let file = &mut file;
+fn apply(api: &HidApi, change: &Change) -> anyhow::Result<()> {
+    let (_, path) = find(api).context("teclado desconectado")?;
+    let (file, product, _) = connect(api, &path)?;
+    let file = &file;
     ensure!(
         product == K686_BR || matches!(change, Change::Light(_)),
         "ajuste por tecla não disponível neste modelo"
     );
     match change {
+        Change::Wired(..) => bail!("ajuste de outro teclado"),
         Change::Light(light) => write_light(file, light),
         Change::Trigger(keys, trigger) => {
             let trigger = trigger.normalized();
@@ -694,7 +693,8 @@ mod tests {
     #[ignore = "precisa do teclado ligado"]
     fn real_keyboard_round_trip() {
         const F12: usize = 13;
-        let before = read().unwrap().expect("teclado ligado");
+        let api = HidApi::new().unwrap();
+        let before = read(&api).unwrap().expect("teclado ligado");
         let keys = before.keys.clone().expect("modelo com teclas conhecidas");
         let at = KEYS.iter().position(|key| key.index == F12).unwrap();
         let old = keys.triggers[at];
@@ -705,26 +705,20 @@ mod tests {
             release: 30,
         };
         let results = [
-            apply(&Change::Trigger(vec![F12], new)),
-            apply(&Change::Trigger(vec![F12], old)),
-            apply(&Change::Map(vec![F12], Some([0, 0x68, 0, 0]))),
-            apply(&Change::Map(vec![F12], None)),
-            apply(&Change::Color(vec![F12], [255, 0, 0], Some([255; 3]))),
-            apply(&Change::Color(vec![F12], [255, 0, 0], Some([0; 3]))),
-            connect(&find().unwrap().1).and_then(|(mut file, ..)| {
-                write_table(
-                    &mut file,
-                    COLORS,
-                    keys.color_slot,
-                    &keys.colors,
-                    COLORS_PAGE,
-                )
+            apply(&api, &Change::Trigger(vec![F12], new)),
+            apply(&api, &Change::Trigger(vec![F12], old)),
+            apply(&api, &Change::Map(vec![F12], Some([0, 0x68, 0, 0]))),
+            apply(&api, &Change::Map(vec![F12], None)),
+            apply(&api, &Change::Color(vec![F12], [255, 0, 0], Some([255; 3]))),
+            apply(&api, &Change::Color(vec![F12], [255, 0, 0], Some([0; 3]))),
+            connect(&api, &find(&api).unwrap().1).and_then(|(file, ..)| {
+                write_table(&file, COLORS, keys.color_slot, &keys.colors, COLORS_PAGE)
             }),
-            apply(&Change::Light(before.light)),
+            apply(&api, &Change::Light(before.light)),
         ];
         println!("{results:?}");
         assert!(results.iter().all(Result::is_ok));
-        let after = read().unwrap().unwrap();
+        let after = read(&api).unwrap().unwrap();
         let after_keys = after.keys.unwrap();
         assert_eq!(after.light, before.light);
         assert_eq!(after_keys.triggers, keys.triggers);

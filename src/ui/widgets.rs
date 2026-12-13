@@ -134,24 +134,21 @@ pub(crate) fn edge_shadow(painter: &egui::Painter, rect: egui::Rect) {
     }
 }
 
-/// Cantoneiras na cor de destaque.
-pub(crate) fn brackets(painter: &egui::Painter, rect: egui::Rect) {
-    const ARM: f32 = 12.0;
+/// Cantos da própria borda na cor de destaque: `rect` e `radius` são os do painel.
+pub(crate) fn brackets(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    const ARM: f32 = 8.0;
     let stroke = Stroke::new(1.5, theme::accent().gamma_multiply(0.8));
-    for (corner, dx, dy) in [
-        (rect.left_top(), 1.0, 1.0),
-        (rect.right_top(), -1.0, 1.0),
-        (rect.left_bottom(), 1.0, -1.0),
-        (rect.right_bottom(), -1.0, -1.0),
+    for corner in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
     ] {
-        painter.line(
-            vec![
-                corner + egui::vec2(ARM * dx, 0.0),
-                corner,
-                corner + egui::vec2(0.0, ARM * dy),
-            ],
-            stroke,
-        );
+        // O contorno inteiro, recortado em volta do canto: segue a mesma curva.
+        let around = egui::Rect::from_center_size(corner, egui::Vec2::splat((radius + ARM) * 2.0));
+        painter
+            .with_clip_rect(around.intersect(painter.clip_rect()))
+            .rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
     }
 }
 
@@ -171,7 +168,7 @@ pub(crate) fn hud_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             ui.visuals_mut().selection.stroke.color = theme::bg();
             add(ui)
         });
-    brackets(ui.painter(), shown.response.rect.shrink(5.0));
+    brackets(ui.painter(), shown.response.rect, 12.0);
     shown.inner
 }
 

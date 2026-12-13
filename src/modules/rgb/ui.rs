@@ -549,23 +549,11 @@ impl Card<'_> {
             painter.add(mesh);
         }
 
-        // Traços de destaque nos cantos cortados.
+        // Destaque sobre a própria borda dos cantos cortados.
         let mark = Stroke::new(2.0, theme::accent().gamma_multiply(0.8));
-        let (top, bottom) = (rect.right_top(), rect.left_bottom());
-        painter.line_segment(
-            [
-                top + egui::vec2(-CUT - 5.0, 5.0),
-                top + egui::vec2(-5.0, CUT + 5.0),
-            ],
-            mark,
-        );
-        painter.line_segment(
-            [
-                bottom + egui::vec2(5.0, -CUT - 5.0),
-                bottom + egui::vec2(CUT + 5.0, -5.0),
-            ],
-            mark,
-        );
+        let corners = chamfer(rect, CUT);
+        painter.line_segment([corners[1], corners[2]], mark);
+        painter.line_segment([corners[4], corners[5]], mark);
 
         let left = rect.left() + 16.0;
         let icon =

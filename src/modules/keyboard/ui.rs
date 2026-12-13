@@ -1,15 +1,19 @@
 //! Tela do teclado: o desenho com as teclas para marcar e os ajustes delas.
 
+use std::collections::BTreeMap;
+
 use eframe::egui;
 use egui::{Align2, Color32, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Ui};
 
 use super::layout::{self, FN, HEIGHT, KEYS, WIDTH};
+use super::wired::{self, Family, Look, MODELS, Model, Order};
 use super::{Change, Keyboard, Keys, Light, MAX_LEVEL, Mode, SENSITIVITY, TRAVEL, factory};
 use crate::theme;
 use crate::ui::widgets::{brackets, glow, hint, hud_card, outlined, pill, primary, tabs};
 
-/// Só a interface de configuração (`:1.2`): as outras expõem o que se digita.
-const UDEV: &str = r#"echo 'SUBSYSTEM=="hidraw", DEVPATH=="*:1.2/0003:2E3C:C365.*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-devstation-teclado.rules && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw"#;
+/// Só a interface de configuração (`:1.2` no K686, `:1.1` nos demais): a `:1.0`
+/// carrega o que se digita.
+const UDEV: &str = r#"printf '%s\n' 'SUBSYSTEM=="hidraw", DEVPATH=="*:1.2/0003:2E3C:C365.*", TAG+="uaccess"' 'SUBSYSTEM=="hidraw", DEVPATH=="*:1.1/0003:0C45:5[012]04.*", TAG+="uaccess"' 'SUBSYSTEM=="hidraw", DEVPATH=="*:1.1/0003:046D:C33*", TAG+="uaccess"' 'SUBSYSTEM=="hidraw", DEVPATH=="*:1.1/0003:046D:C342.*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-devstation-teclado.rules && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw"#;
 
 const ACTUATION: usize = 0;
 const FUNCTION: usize = 1;
@@ -117,11 +121,15 @@ impl Keyboard {
         if !self.loaded {
             self.refresh();
         }
-        let Ok((board, message, denied, busy)) = self
-            .state
-            .lock()
-            .map(|s| (s.board.clone(), s.message.clone(), s.denied, s.busy))
-        else {
+        let Ok((board, other, message, denied, busy)) = self.state.lock().map(|s| {
+            (
+                s.board.clone(),
+                s.other,
+                s.message.clone(),
+                s.denied,
+                s.busy,
+            )
+        }) else {
             return;
         };
         if !busy && board != self.seen {
@@ -145,6 +153,12 @@ impl Keyboard {
                                         .color(theme::text()),
                                 );
                                 pill(ui, &board.firmware, theme::accent(), theme::accent_soft());
+                            } else if let Some(model) = other {
+                                ui.label(
+                                    RichText::new(model.name)
+                                        .font(theme::display(18.0))
+                                        .color(theme::text()),
+                                );
                             }
                             reload = ui
                                 .add_enabled(!busy, outlined("Recarregar"))
@@ -167,11 +181,23 @@ impl Keyboard {
                             if ui.button("Copiar comando").clicked() {
                                 ui.ctx().copy_text(UDEV.to_string());
                             }
-                        } else if board.is_none() && message.is_none() && !busy {
+                        } else if board.is_none() && other.is_none() && message.is_none() && !busy {
                             hint(
                                 ui,
-                                "Nenhum teclado compatível ligado por cabo. Por enquanto: Redragon K686 magnético (2e3c:c365).",
+                                "Nenhum teclado compatível ligado por cabo. Modelos que o app conhece:",
                             );
+                            let mut names: Vec<&str> =
+                                MODELS.iter().map(|model| model.name).collect();
+                            names.dedup();
+                            hint(ui, &format!("Redragon K686, {}", names.join(", ")));
+                        }
+                        if board.is_none()
+                            && let Some(model) = other
+                        {
+                            change = self
+                                .wired
+                                .ui(ui, model, busy)
+                                .map(|order| Change::Wired(model, order));
                         }
 
                         let Some(board) = &board else {
@@ -327,7 +353,7 @@ impl Keyboard {
                 ui.painter().circle_filled(at, 0.8, dot);
             }
         }
-        brackets(ui.painter(), base.shrink(7.0));
+        brackets(ui.painter(), base, 14.0);
 
         let drag_pos = if self.tab != LIGHTING
             && ui.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
@@ -824,6 +850,194 @@ fn light_ui(ui: &mut Ui, current: Light, light: &mut Light, busy: bool) -> bool 
     primary(ui, !busy && *light != current, "Aplicar iluminação")
 }
 
+/// Ajuste dos teclados comuns. Eles não informam a cor que têm: a tela guarda
+/// só o que foi escolhido nela.
+pub(super) struct Wired {
+    look: Look,
+    per_key: bool,
+    abnt: bool,
+    /// Código da tecla e a cor; as demais ficam apagadas.
+    painted: BTreeMap<u16, [u8; 3]>,
+}
+
+impl Default for Wired {
+    fn default() -> Self {
+        Self {
+            look: Look {
+                effect: u8::MAX,
+                color: [255, 0, 0],
+                brightness: wired::MAX_LEVEL,
+                speed: 2,
+                rainbow: false,
+            },
+            per_key: false,
+            abnt: true,
+            painted: BTreeMap::new(),
+        }
+    }
+}
+
+impl Wired {
+    fn ui(&mut self, ui: &mut Ui, model: &Model, busy: bool) -> Option<Order> {
+        if model.per_key {
+            let mut tab = usize::from(self.per_key);
+            tabs(ui, &["Iluminação", "Cor por tecla"], &mut tab);
+            self.per_key = tab == 1;
+            ui.add_space(8.0);
+            if self.per_key {
+                return self.keys_ui(ui, model, busy);
+            }
+        }
+        self.effect_ui(ui, model, busy)
+    }
+
+    fn effect_ui(&mut self, ui: &mut Ui, model: &Model, busy: bool) -> Option<Order> {
+        let effects = model.effects();
+        let look = &mut self.look;
+        let known = effects.iter().find(|(_, code, _)| *code == look.effect);
+        let (name, code, colored) = *known.unwrap_or(&effects[0]);
+        look.effect = code;
+        let sonix = model.family == Family::Sonix;
+        let apply = hud_card(ui, |ui| {
+            egui::Grid::new("teclado-comum")
+                .num_columns(2)
+                .spacing([18.0, 10.0])
+                .show(ui, |ui| {
+                    hint(ui, "Efeito");
+                    egui::ComboBox::from_id_salt("efeito-comum")
+                        .selected_text(name)
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for (name, code, _) in effects {
+                                ui.selectable_value(&mut look.effect, *code, *name);
+                            }
+                        });
+                    ui.end_row();
+
+                    // Nos Logitech o brilho sai da própria cor.
+                    if sonix || colored {
+                        hint(ui, "Brilho");
+                        ui.add(egui::Slider::new(
+                            &mut look.brightness,
+                            0..=wired::MAX_LEVEL,
+                        ));
+                        ui.end_row();
+                    }
+                    hint(ui, "Velocidade");
+                    ui.add(egui::Slider::new(&mut look.speed, 0..=wired::MAX_LEVEL));
+                    ui.end_row();
+
+                    if colored {
+                        hint(ui, "Cor");
+                        ui.horizontal(|ui| {
+                            ui.color_edit_button_srgb(&mut look.color);
+                            if sonix {
+                                ui.checkbox(&mut look.rainbow, "Todas as cores");
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(12.0);
+            primary(ui, !busy, "Aplicar iluminação")
+        });
+        apply.then_some(Order::Effect(*look))
+    }
+
+    fn keys_ui(&mut self, ui: &mut Ui, model: &Model, busy: bool) -> Option<Order> {
+        let mut all = false;
+        ui.horizontal_wrapped(|ui| {
+            hint(ui, "Teclado");
+            ui.selectable_value(&mut self.abnt, true, "ABNT2");
+            ui.selectable_value(&mut self.abnt, false, "ANSI (sem Ç)");
+            ui.add_space(14.0);
+            hint(ui, "Cor");
+            ui.color_edit_button_srgb(&mut self.look.color);
+            all = ui.add(outlined("Pintar tudo")).clicked();
+            if ui.add(outlined("Apagar tudo")).clicked() {
+                self.painted.clear();
+            }
+        });
+        ui.add_space(8.0);
+        let keys = wired::keys(self.abnt, model.numpad);
+        if all {
+            let color = self.look.color;
+            self.painted = keys
+                .iter()
+                .map(|key| (key.address(model.family), color))
+                .collect();
+        }
+        self.draw(ui, model, &keys);
+        ui.add_space(10.0);
+        hint(
+            ui,
+            "Clique ou arraste para pintar. O teclado não informa as cores atuais, e as teclas sem cor ficam apagadas.",
+        );
+        ui.add_space(10.0);
+        primary(ui, !busy, "Aplicar cores").then(|| {
+            let color = |key: &wired::Key| {
+                let address = key.address(model.family);
+                let color = self.painted.get(&address).copied();
+                (address, color.unwrap_or_default())
+            };
+            Order::Keys(keys.iter().map(color).collect())
+        })
+    }
+
+    fn draw(&mut self, ui: &mut Ui, model: &Model, keys: &[wired::Key]) {
+        const EDGE: f32 = 16.0;
+        let columns = wired::width(model.numpad);
+        let unit = ((ui.available_width() - EDGE * 2.0) / columns).clamp(30.0, 50.0);
+        let size = egui::vec2(columns, wired::HEIGHT) * unit + egui::Vec2::splat(EDGE * 2.0);
+        let (base, board) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        ui.painter().add(theme::shadow_card().as_shape(base, 14));
+        ui.painter().rect(
+            base,
+            14.0,
+            theme::panel(),
+            Stroke::new(1.0, theme::accent().gamma_multiply(0.35)),
+            StrokeKind::Inside,
+        );
+        brackets(ui.painter(), base, 14.0);
+        let pressed = board.is_pointer_button_down_on() || board.clicked();
+        let brush = board.interact_pointer_pos().filter(|_| pressed);
+        for key in keys {
+            let [x, y, w, h] = key.rect;
+            let rect = egui::Rect::from_min_size(
+                base.min + egui::Vec2::splat(EDGE) + egui::vec2(x, y) * unit,
+                egui::vec2(w, h) * unit,
+            )
+            .shrink(1.5);
+            let address = key.address(model.family);
+            if brush.is_some_and(|at| rect.contains(at)) {
+                self.painted.insert(address, self.look.color);
+            }
+            let lit = self.painted.get(&address).filter(|c| **c != [0; 3]);
+            let lit = lit.map(|[r, g, b]| Color32::from_rgb(*r, *g, *b));
+            if let Some(color) = lit {
+                glow(ui.painter(), rect, 6, 10, color.gamma_multiply(0.5));
+            }
+            let hovered = board.hover_pos().is_some_and(|at| rect.contains(at));
+            let fill = if hovered {
+                theme::hover()
+            } else {
+                theme::raised()
+            };
+            let fill = lit.map_or(fill, |color| fill.blend(color.gamma_multiply(0.28)));
+            let edge = lit.map_or(theme::hairline(), |color| color.gamma_multiply(0.8));
+            ui.painter()
+                .rect(rect, 6.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                key.label,
+                theme::ui(0.27 * unit),
+                theme::text(),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Board, COLORS_LEN, MAP_LEN, Trigger};
@@ -869,6 +1083,24 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(keyboard.light.unwrap().mode, 5);
+    }
+
+    #[test]
+    fn every_wired_model_renders_and_paints() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut keyboard = Keyboard::new(ctx.clone());
+        keyboard.loaded = true;
+        for model in &MODELS {
+            keyboard.state.lock().unwrap().other = Some(model);
+            for per_key in [false, true] {
+                keyboard.wired.per_key = per_key;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| keyboard.ui(ui));
+                output.textures_delta.clear();
+            }
+            let effect = keyboard.wired.look.effect;
+            assert!(model.effects().iter().any(|(_, code, _)| *code == effect));
+        }
     }
 
     #[test]
