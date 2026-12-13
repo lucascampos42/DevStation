@@ -322,6 +322,7 @@ impl App {
             .iter()
             .position(|key| self.ctx.input(|i| i.key_pressed(*key)))
             .and_then(|index| Module::ALL.get(index))
+            .filter(|module| self.shows(**module))
         {
             self.module = *module;
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
@@ -345,7 +346,10 @@ impl App {
                     self.gpu.refresh();
                 }
                 Module::GitHub => self.repos.github.refresh(),
-                Module::Repos => self.repos.refresh(),
+                Module::Repos => {
+                    self.repos.refresh();
+                    self.repos.reopen();
+                }
                 Module::History => self.history.reload(),
             }
         }
@@ -383,13 +387,7 @@ impl eframe::App for App {
     /// Roda também com a janela minimizada ou coberta, quando `ui` não roda.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let minimized = self.ctx.input(|i| i.viewport().minimized == Some(true));
-        self.monitor.set_interval(if self.hidden || minimized {
-            15_000
-        } else if self.module == Module::Monitor {
-            1_000
-        } else {
-            3_000
-        });
+        self.set_pace(!minimized);
         #[cfg(target_os = "linux")]
         self.watch_tray();
         self.watch_close();
@@ -404,6 +402,31 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// O módulo aparece no menu? Docker, GitHub e VMs podem ser desligados.
+    pub(crate) fn shows(&self, module: Module) -> bool {
+        match module {
+            Module::GitHub => self.show_github,
+            Module::Docker => self.show_docker,
+            Module::Vms => self.show_vms,
+            _ => true,
+        }
+    }
+
+    /// Só consulta com frequência o que está na tela.
+    fn set_pace(&self, visible: bool) {
+        self.monitor.set_interval(if !visible {
+            15_000
+        } else if self.module == Module::Monitor {
+            1_000
+        } else {
+            3_000
+        });
+        // O Ctrl+K também lista os containers.
+        let docker = self.module == Module::Docker || (self.palette_open && self.show_docker);
+        self.docker.set_active(visible && docker);
+        self.vms.set_active(visible && self.module == Module::Vms);
+    }
+
     /// Painel Ctrl+K: monta as entradas de cada módulo e aplica a escolhida.
     fn palette(&mut self) {
         if !self.palette_open {
@@ -412,6 +435,7 @@ impl App {
         let mut items: Vec<crate::ui::palette::Item> = Module::ALL
             .iter()
             .copied()
+            .filter(|module| self.shows(*module))
             .map(|module| crate::ui::palette::Item {
                 label: module.title().to_string(),
                 detail: module.hint().to_string(),
@@ -425,7 +449,12 @@ impl App {
                 action: crate::ui::palette::Action::Repo(repo.path),
             });
         }
-        for container in self.docker.entries() {
+        let containers = if self.show_docker {
+            self.docker.entries()
+        } else {
+            Vec::new()
+        };
+        for container in containers {
             items.push(crate::ui::palette::Item {
                 label: container.name,
                 detail: container.image,
@@ -515,7 +544,10 @@ impl App {
             return;
         }
         match self.close_action.as_str() {
-            "quit" => self.quitting = true,
+            "quit" => {
+                self.quitting = true;
+                self.save_now();
+            }
             // A janela já está fechando: basta marcar que o app continua.
             "minimize" if self.has_tray() => self.hide(),
             "minimize" => self.minimize(),
@@ -619,6 +651,8 @@ impl App {
 
     fn hide(&mut self) {
         self.hidden = true;
+        // Sem janela, `logic` não roda mais para desacelerar as consultas.
+        self.set_pace(false);
         self.save_now();
     }
 

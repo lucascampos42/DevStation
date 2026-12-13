@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use sysinfo::{Components, Disks, Gpus, Networks, ProcessesToUpdate, System};
@@ -41,6 +41,7 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
         let mut dns = Vec::new();
         let mut seq = 0u64;
         let mut rapl = Rapl::default();
+        let mut last = Instant::now();
 
         loop {
             sys.refresh_cpu_all();
@@ -52,6 +53,8 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
             if let Some(disks) = disks.as_mut() {
                 disks.refresh(true);
             }
+            let secs = last.elapsed().as_secs_f64();
+            last = Instant::now();
             if let Some(comps) = comps.as_mut() {
                 comps.refresh(true);
             }
@@ -62,11 +65,21 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
             seq += 1;
             if seq == 1 || seq.is_multiple_of(PORTS_EVERY) {
                 ports = read_ports();
+                // O `netstat` do Windows só dá o PID.
+                for port in ports
+                    .iter_mut()
+                    .filter(|p| p.pid > 0 && p.process.is_empty())
+                {
+                    if let Some(process) = sys.process(sysinfo::Pid::from_u32(port.pid)) {
+                        port.process = process.name().to_string_lossy().into_owned();
+                    }
+                }
                 ifaces = read_ifaces();
                 dns = read_dns();
             }
             let mut snapshot = collect(
                 seq,
+                secs,
                 &sys,
                 nets.as_ref(),
                 disks.as_ref(),
@@ -88,12 +101,12 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
 
 /// Dorme em passos curtos para reagir à troca de tela sem amostrar demais.
 fn sleep_interval(speed: &AtomicU64) {
-    let interval = Duration::from_millis(speed.load(Ordering::Relaxed));
-    let mut left = interval;
-    while !left.is_zero() {
-        let step = left.min(Duration::from_millis(250));
-        std::thread::sleep(step);
-        left = left.saturating_sub(step);
+    let start = Instant::now();
+    // Relê o intervalo a cada passo: voltar ao Monitor não espera o resto dos 15 s.
+    while let Some(left) =
+        Duration::from_millis(speed.load(Ordering::Relaxed)).checked_sub(start.elapsed())
+    {
+        std::thread::sleep(left.min(Duration::from_millis(250)));
     }
 }
 
@@ -111,8 +124,19 @@ struct Extras<'a> {
     dns: &'a [String],
 }
 
+/// Bytes desde a última leitura → B/s. Leituras coladas (a primeira) não dão
+/// taxa confiável.
+fn per_second(bytes: u64, secs: f64) -> u64 {
+    if secs < 0.1 {
+        return 0;
+    }
+    (bytes as f64 / secs) as u64
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect(
     seq: u64,
+    secs: f64,
     sys: &System,
     nets: Option<&Networks>,
     disks: Option<&Disks>,
@@ -144,7 +168,12 @@ fn collect(
             rx_total += data.total_received();
             tx_total += data.total_transmitted();
         }
-        (rx, tx, rx_total, tx_total)
+        (
+            per_second(rx, secs),
+            per_second(tx, secs),
+            rx_total,
+            tx_total,
+        )
     });
 
     let disks: Vec<DiskInfo> = disks.map_or_else(Vec::new, |disks| {
@@ -159,9 +188,8 @@ fn collect(
                     mount: disk.mount_point().display().to_string(),
                     used: total.saturating_sub(disk.available_space()),
                     total,
-                    // Uma amostra por segundo: bytes desde o último refresh = B/s.
-                    read_bps: usage.read_bytes,
-                    write_bps: usage.written_bytes,
+                    read_bps: per_second(usage.read_bytes, secs),
+                    write_bps: per_second(usage.written_bytes, secs),
                 }
             })
             .collect()
@@ -170,16 +198,14 @@ fn collect(
     let gpus: Vec<GpuInfo> = gpus.map_or_else(Vec::new, |gpus| {
         gpus.iter()
             .map(|gpu| {
-                let mut name = gpu.vendor().unwrap_or_default().to_string();
-                if let Some(model) = gpu.model() {
-                    if !name.is_empty() {
-                        name.push(' ');
-                    }
-                    name.push_str(model);
-                }
-                if name.is_empty() {
-                    name = "GPU".to_string();
-                }
+                // Só o modelo: com o fabricante na frente, duas placas AMD ficavam com o
+                // mesmo nome cortado.
+                let name = [gpu.model(), gpu.vendor()]
+                    .into_iter()
+                    .flatten()
+                    .find(|name| !name.trim().is_empty())
+                    .unwrap_or("GPU")
+                    .to_string();
                 let (temp, hotspot, watts) = gpu_hwmon(&gpu.pci().to_string());
                 GpuInfo {
                     name,
@@ -349,10 +375,11 @@ fn parse_netstat_line(line: &str) -> Option<PortInfo> {
     let local = fields.next()?;
     let (address, port) = local.rsplit_once(':')?;
     let port: u16 = port.parse().ok()?;
-    let _foreign = fields.next()?;
+    let foreign = fields.next()?;
     let third = fields.next()?;
     let pid_str = if proto == "tcp" {
-        if !third.eq_ignore_ascii_case("LISTENING") {
+        // O nome do estado muda com o idioma do Windows; a porta remota 0, não.
+        if !foreign.ends_with(":0") {
             return None;
         }
         fields.next()?
@@ -527,6 +554,13 @@ mod tests {
     }
 
     #[test]
+    fn rates_follow_the_real_interval() {
+        assert_eq!(per_second(3_000, 3.0), 1_000);
+        assert_eq!(per_second(15_000, 15.0), 1_000);
+        assert_eq!(per_second(500, 0.001), 0);
+    }
+
+    #[test]
     fn energy_delta_handles_wraparound() {
         assert_eq!(energy_delta(100, 250, 1000), 150);
         assert_eq!(energy_delta(900, 50, 1000), 150);
@@ -571,6 +605,9 @@ mod tests {
             ("udp", 5353, 5678)
         );
 
+        let german = "  TCP    0.0.0.0:80    0.0.0.0:0    ABHÖREN    42";
+        assert_eq!(parse_netstat_line(german).unwrap().pid, 42);
+
         let estab = "  TCP    192.168.0.5:51234      1.1.1.1:443            ESTABLISHED     999";
         assert!(parse_netstat_line(estab).is_none());
     }
@@ -584,6 +621,7 @@ mod tests {
         let disks = Disks::new_with_refreshed_list().ok();
         let snap = collect(
             1,
+            1.0,
             &sys,
             None,
             disks.as_ref(),

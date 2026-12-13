@@ -45,13 +45,7 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 0.0;
                     }
                     for (index, module) in Module::ALL.iter().copied().enumerate() {
-                        let visible = match module {
-                            Module::GitHub => self.show_github,
-                            Module::Docker => self.show_docker,
-                            Module::Vms => cfg!(target_os = "linux") && self.show_vms,
-                            _ => true,
-                        };
-                        if !visible {
+                        if !self.shows(module) {
                             continue;
                         }
                         // Separa sistema/periféricos de desenvolvimento, e VMs em bloco próprio.

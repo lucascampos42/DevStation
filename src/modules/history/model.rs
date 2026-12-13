@@ -158,7 +158,8 @@ pub fn markdown(session: &Session, messages: &[Message]) -> String {
 /// Rótulo do grupo da lista para uma data de atualização (ms), relativo a `now`.
 pub fn date_group(updated: i64, now: chrono::DateTime<chrono::Local>) -> String {
     use chrono::Datelike;
-    let Some(when) = chrono::DateTime::from_timestamp_millis(updated) else {
+    let Some(when) = chrono::DateTime::from_timestamp_millis(updated).filter(|_| updated > 0)
+    else {
         return "Sem data".to_string();
     };
     let when = when.with_timezone(&chrono::Local);
@@ -232,6 +233,7 @@ impl Session {
 
     fn datetime(&self) -> Option<chrono::DateTime<chrono::Local>> {
         chrono::DateTime::from_timestamp_millis(self.updated)
+            .filter(|_| self.updated > 0)
             .map(|d| d.with_timezone(&chrono::Local))
     }
 
@@ -386,6 +388,8 @@ mod tests {
         assert_eq!(date_group(at(2026, 11, 20), now), "Últimos 30 dias");
         assert_eq!(date_group(at(2026, 9, 1), now), "Setembro");
         assert_eq!(date_group(at(2025, 9, 1), now), "Setembro de 2025");
+        assert_eq!(date_group(0, now), "Sem data");
+        assert_eq!(session(Source::Claude, "").updated_short(), "—");
     }
 
     #[test]

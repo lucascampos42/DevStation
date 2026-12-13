@@ -204,7 +204,17 @@ impl Rgb {
             drafts.push(edited.unwrap_or_else(|| base.clone()));
             seen.push(base);
         }
-        self.selected = self.selected.min(devices.len().saturating_sub(1));
+        // A busca pode pôr uma peça nova antes da escolhida: segue a peça, não a
+        // posição, senão "Aplicar" e "Salvar" o nome iriam para outra.
+        let same = self.seen.get(self.selected).and_then(|old| {
+            devices
+                .iter()
+                .position(|device| device.is(&old.name, old.nth))
+        });
+        if same.is_none() {
+            self.renaming = None;
+        }
+        self.selected = same.unwrap_or_else(|| self.selected.min(devices.len().saturating_sub(1)));
         self.seen = seen;
         self.drafts = drafts;
         self.raw = devices;
@@ -977,5 +987,14 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| rgb.ui(ui));
         output.textures_delta.clear();
         assert_eq!(rgb.drafts[0].zones[0].colors.len(), 30);
+
+        // Uma peça achada antes não rouba a escolha nem o nome em edição.
+        rgb.selected = 1;
+        rgb.renaming = Some("Minha placa".into());
+        let mut devices = rgb.raw.clone();
+        devices.insert(0, device(9, PER_LED));
+        rgb.take_list(devices);
+        assert_eq!(rgb.drafts[rgb.selected].name, "Placa 1");
+        assert!(rgb.renaming.is_some());
     }
 }

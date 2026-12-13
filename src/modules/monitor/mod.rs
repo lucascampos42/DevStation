@@ -9,7 +9,7 @@ use eframe::egui;
 mod sampler;
 mod ui;
 
-/// Uma amostra por segundo; os históricos cobrem 60 s.
+/// Com a tela aberta há uma amostra por segundo: os históricos cobrem 60 s.
 pub(crate) const HISTORY: usize = 60;
 
 #[derive(Clone, Default)]
@@ -187,7 +187,7 @@ impl Monitor {
             None => "N/A".to_string(),
         };
         Some(format!(
-            "CPU {:.0}% · RAM {:.0}% · GPU {gpu} · ↓ {}/s ↑ {}/s",
+            "CPU {:.0}% · RAM {:.0}% · GPU {gpu} · ↓ {} ↑ {}",
             snap.cpu,
             pct(snap.mem_used, snap.mem_total),
             crate::format::fmt_rate(snap.rx_bps),

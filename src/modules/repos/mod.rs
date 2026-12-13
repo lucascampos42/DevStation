@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use eframe::egui;
 
@@ -17,6 +16,7 @@ mod ui;
 
 /// Até onde descer procurando pastas `.git`.
 const MAX_DEPTH: usize = 3;
+const GITHUB: &str = "https://github.com/";
 
 #[derive(Clone, Default)]
 pub(crate) struct Repo {
@@ -208,6 +208,13 @@ impl Repos {
             return;
         }
         self.selected = Some(path.clone());
+        // Espaço novo: a leitura atrasada do repo anterior não aparece neste, e uma
+        // confirmação aberta lá não roda aqui.
+        self.changes = Arc::default();
+        self.confirm = None;
+        self.pending = None;
+        self.pending_git = None;
+        self.pending_clean = None;
         if let Ok(mut guard) = self.message.lock() {
             *guard = None;
         }
@@ -325,20 +332,16 @@ impl Repos {
                 }
                 Err(err) => format!("{label} falhou: {err:#}"),
             };
-            let fresh = read_changes(&path);
             let repo = read_repo(&path);
             if let Ok(mut guard) = message.lock() {
                 *guard = Some(text);
-            }
-            if let Ok(mut guard) = changes.lock() {
-                *guard = Some(fresh);
             }
             if let Ok(mut guard) = scan.lock()
                 && let Some(slot) = guard.repos.iter_mut().find(|r| r.path == path)
             {
                 *slot = repo;
             }
-            ctx.request_repaint();
+            publish_changes(&path, &changes, &ctx);
         });
     }
 
@@ -489,7 +492,7 @@ impl Repos {
             body.push_str(&format!(" e mais {}", branches.len() - list.len()));
         }
         body.push_str(
-            ".\\n\\ngit branch -d só apaga as já mergeadas; branch não mergeada é recusada.",
+            ".\n\ngit branch -d só apaga as já mergeadas; branch não mergeada é recusada.",
         );
         self.confirm = Some(ConfirmRequest {
             heading: format!("Apagar {} branch(es) mergeada(s)?", branches.len()),
@@ -506,7 +509,7 @@ impl Repos {
         self.confirm = Some(ConfirmRequest {
             heading: "Remover esta worktree?".to_string(),
             body: format!(
-                "git worktree remove {path}\\n\\nApaga a pasta da worktree; a branch continua existindo. \
+                "git worktree remove {path}\n\nApaga a pasta da worktree; a branch continua existindo. \
                  Com alterações não commitadas o git recusa e nada é apagado."
             ),
             action: "Remover".to_string(),
@@ -655,13 +658,32 @@ impl Repos {
         let slot = self.changes.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let changes = read_changes(&path);
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(changes);
-            }
-            ctx.request_repaint_after(Duration::from_millis(16));
+            publish_changes(&path, &slot, &ctx);
         });
     }
+}
+
+/// Mostra o que é local na hora; o CI vem da rede e entra depois.
+fn publish_changes(path: &Path, slot: &Mutex<Option<Changes>>, ctx: &egui::Context) {
+    let changes = read_changes(path);
+    let (web, branch) = (changes.web.clone(), changes.current.clone());
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(changes);
+    }
+    ctx.request_repaint();
+    let Some(repo) = web.as_deref().and_then(|w| w.strip_prefix(GITHUB)) else {
+        return;
+    };
+    if branch.is_empty() {
+        return;
+    }
+    let ci = github::last_run(repo, &branch);
+    if let Ok(mut guard) = slot.lock()
+        && let Some(changes) = guard.as_mut().filter(|c| c.current == branch)
+    {
+        changes.ci = ci;
+    }
+    ctx.request_repaint();
 }
 
 pub(crate) fn expand(path: &str) -> PathBuf {
@@ -726,6 +748,7 @@ fn read_repo(path: &Path) -> Repo {
             &path.display().to_string(),
             "status",
             "--porcelain=v2",
+            "--no-renames",
             "--branch",
         ],
     ) else {
@@ -836,18 +859,12 @@ fn read_changes(path: &Path) -> Changes {
         ..Changes::default()
     };
     let dir = path.display().to_string();
-    let status = proc::run("git", &["-C", &dir, "status", "--porcelain"]);
+    let status = proc::run(
+        "git",
+        &["-C", &dir, "status", "--porcelain", "--no-renames", "-z"],
+    );
     match status {
-        Ok(raw) => {
-            for line in raw.lines() {
-                if line.len() < 4 {
-                    continue;
-                }
-                let code = line[..2].to_string();
-                let file = line[3..].to_string();
-                changes.files.push((code, file));
-            }
-        }
+        Ok(raw) => changes.files = parse_status(&raw),
         Err(err) => changes.error = Some(format!("{err:#}")),
     }
     if let Ok(raw) = proc::run("git", &["-C", &dir, "log", "-8", "--format=%h\t%cr\t%s"]) {
@@ -885,19 +902,12 @@ fn read_changes(path: &Path) -> Changes {
         changes.stashes = raw.lines().count();
     }
     changes.tasks = tasks::discover(path);
-    if let Some(slug) = changes
-        .web
-        .as_deref()
-        .and_then(|w| w.strip_prefix("https://github.com/"))
-        && !changes.current.is_empty()
-    {
-        changes.ci = github::last_run(slug, &changes.current);
-    }
     if let Ok(raw) = proc::run("git", &["-C", &dir, "branch", "--format=%(refname:short)"]) {
         changes.branches = raw
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            // "(HEAD detached at …)" não é uma branch.
+            .filter(|line| !line.is_empty() && !line.starts_with('('))
             .map(str::to_string)
             .collect();
     }
@@ -914,8 +924,21 @@ fn read_changes(path: &Path) -> Changes {
         ],
     ) {
         changes.merged = filter_merged(&raw, &changes.current);
+        // O git não apaga branch aberta em outra worktree.
+        let trees = &changes.worktrees;
+        changes
+            .merged
+            .retain(|branch| !trees.iter().any(|tree| &tree.branch == branch));
     }
     changes
+}
+
+/// `status --porcelain -z`: "XY caminho\0", com o caminho sem aspas nem escapes
+/// (sem o `-z`, nomes com acento viriam como "\303\247").
+fn parse_status(raw: &str) -> Vec<(String, String)> {
+    raw.split('\0')
+        .filter_map(|entry| Some((entry.get(..2)?.to_string(), entry.get(3..)?.to_string())))
+        .collect()
 }
 
 fn read_worktrees(dir: &str) -> Vec<Worktree> {
@@ -950,7 +973,10 @@ fn filter_merged(raw: &str, current: &str) -> Vec<String> {
     raw.lines()
         .map(str::trim)
         .filter(|branch| {
-            !branch.is_empty() && *branch != current && !matches!(*branch, "main" | "master")
+            !branch.is_empty()
+                && !branch.starts_with('(')
+                && *branch != current
+                && !matches!(*branch, "main" | "master")
         })
         .map(str::to_string)
         .collect()
@@ -1006,7 +1032,7 @@ mod tests {
 
     #[test]
     fn merged_branches_skip_current_and_default() {
-        let raw = "feat/a\nmain\nmaster\ncurrent\nfeat/b\n";
+        let raw = "(HEAD detached at 1a2b3c4)\nfeat/a\nmain\nmaster\ncurrent\nfeat/b\n";
         assert_eq!(filter_merged(raw, "current"), vec!["feat/a", "feat/b"]);
     }
 
@@ -1036,6 +1062,26 @@ mod tests {
         let repos = scan(&root).unwrap();
         let found = repos.iter().find(|r| r.name == "um").unwrap();
         assert_eq!(found.dirty, 1);
+
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@x",
+            "commit",
+            "-qm",
+            "a",
+        ]);
+        git(&["mv", "arquivo.txt", "configuração nova.txt"]);
+        let pair = |code: &str, file: &str| (code.to_string(), file.to_string());
+        assert_eq!(
+            read_changes(&repo).files,
+            vec![
+                pair("D ", "arquivo.txt"),
+                pair("A ", "configuração nova.txt")
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

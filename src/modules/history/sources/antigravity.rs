@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 
+use super::export_snapshot;
 use super::util::truncate;
-use super::{export_snapshot, safe_name};
 use crate::modules::history::model::{Message, Role, Session, Source, transcript};
 
 /// Both Antigravity apps share the same on-disk layout.
@@ -180,32 +180,19 @@ fn raw_messages(store: &Path, id: &str) -> Result<Vec<Message>> {
 fn printable_runs(bytes: &[u8]) -> Vec<String> {
     const MIN: usize = 24;
     let mut runs = Vec::new();
-    let mut current: Vec<u8> = Vec::new();
 
-    for &byte in bytes {
-        let printable =
-            byte == b'\n' || byte == b'\t' || (0x20..0x7f).contains(&byte) || byte >= 0xc0;
-        if printable {
-            current.push(byte);
-        } else {
-            push_run(&mut runs, &mut current, MIN);
+    for chunk in bytes.utf8_chunks() {
+        let parts = chunk
+            .valid()
+            .split(|c: char| c.is_control() && c != '\n' && c != '\t');
+        for text in parts.map(str::trim) {
+            // Require prose: filters ids, hex/base64 blobs and tool names.
+            if text.len() >= MIN && text.contains(' ') {
+                runs.push(text.to_string());
+            }
         }
     }
-    push_run(&mut runs, &mut current, MIN);
     runs
-}
-
-fn push_run(runs: &mut Vec<String>, current: &mut Vec<u8>, min: usize) {
-    if current.len() >= min
-        && let Ok(text) = std::str::from_utf8(current)
-    {
-        let text = text.trim();
-        // Require prose: filters ids, hex/base64 blobs and tool names.
-        if text.len() >= min && text.contains(' ') && !text.contains('\u{FFFD}') {
-            runs.push(text.to_string());
-        }
-    }
-    current.clear();
 }
 
 pub fn trash(session: &Session) -> Result<PathBuf> {
@@ -223,10 +210,11 @@ pub fn trash(session: &Session) -> Result<PathBuf> {
             ),
             ("conversations_fts", "conversation_id = ?1"),
         ] {
-            let rows = super::dump_rows(&conn, table, filter, &session.id).unwrap_or_default();
+            let rows = super::dump_rows(&conn, table, filter, &session.id)?;
             tables.push(serde_json::json!({ "table": table, "rows": rows }));
         }
     }
+    let kept = format!("{}.db", super::trash_stem(session)?);
     let raw_path = store
         .join("conversations")
         .join(format!("{}.db", session.id));
@@ -237,7 +225,7 @@ pub fn trash(session: &Session) -> Result<PathBuf> {
     if raw_path.exists() {
         restore["file"] = serde_json::json!({
             "original": raw_path.to_string_lossy(),
-            "kept": format!("{}.db", safe_name(&session.id)),
+            "kept": kept,
         });
     }
     let snapshot = export_snapshot(session, &transcript(&messages), &restore)?;
@@ -266,7 +254,7 @@ pub fn trash(session: &Session) -> Result<PathBuf> {
     if raw_path.exists() {
         let dir = super::trash_root()?.join(session.source.key());
         std::fs::create_dir_all(&dir)?;
-        let target = dir.join(format!("{}.db", safe_name(&session.id)));
+        let target = dir.join(&kept);
         super::move_file(&raw_path, &target)?;
         moved = Some(target);
     }
@@ -285,11 +273,12 @@ fn parse_timestamp(value: &str) -> i64 {
         return 0;
     }
     for format in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%.f"] {
-        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, format) {
-            return dt.and_utc().timestamp_millis();
-        }
+        // Com fuso primeiro: o `NaiveDateTime` aceita o texto e ignora o fuso.
         if let Ok(dt) = chrono::DateTime::parse_from_str(value, format) {
-            return dt.timestamp_millis();
+            return dt.timestamp_millis().max(0);
+        }
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, format) {
+            return dt.and_utc().timestamp_millis().max(0);
         }
     }
     0
@@ -318,7 +307,8 @@ fn file_uri_to_path(uri: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&raw[i + 1..i + 3], 16)
+            && let Some(hex) = raw.get(i + 1..i + 3)
+            && let Ok(b) = u8::from_str_radix(hex, 16)
         {
             out.push(b);
             i += 3;
@@ -350,6 +340,8 @@ mod uri_tests {
         assert_eq!(file_uri_to_path("file:///home/a%20b/"), "/home/a b");
         assert_eq!(file_uri_to_path("file:///c%3A/Users/x"), "c:/Users/x");
         assert_eq!(file_uri_to_path("file:///"), "/");
+        // "%" solto antes de letra acentuada não pode cortar a letra ao meio.
+        assert_eq!(file_uri_to_path("file:///100%aé/x"), "/100%aé/x");
     }
 }
 
@@ -363,10 +355,22 @@ mod tests {
         let mut blob = vec![0x0a, 0x24];
         blob.extend_from_slice(b"7740c329-646c-4357-b945-9fc1a05e4333");
         blob.push(0x12);
-        blob.extend_from_slice(b"como faco o build do projeto?");
+        blob.extend_from_slice("como faço a configuração do projeto?".as_bytes());
         blob.push(0x00);
 
         let runs = printable_runs(&blob);
-        assert_eq!(runs, vec!["como faco o build do projeto?".to_string()]);
+        assert_eq!(
+            runs,
+            vec!["como faço a configuração do projeto?".to_string()]
+        );
+    }
+
+    #[test]
+    fn timestamps_respect_the_offset() {
+        let utc = parse_timestamp("2026-12-01 12:00:00+00:00");
+        assert_eq!(parse_timestamp("2026-12-01 09:00:00.0-03:00"), utc);
+        assert_eq!(parse_timestamp("2026-12-01 12:00:00"), utc);
+        // O Antigravity grava o ano 1 quando não sabe a data.
+        assert_eq!(parse_timestamp("0001-01-01 00:00:00+00:00"), 0);
     }
 }

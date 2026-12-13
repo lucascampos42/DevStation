@@ -368,11 +368,17 @@ impl Keyboard {
         }
         brackets(ui.painter(), base, 14.0);
 
+        // Só vale o arraste que começou no desenho: puxar um controle de baixo ou a
+        // janela de cor por cima das teclas não marca nada.
+        let here = |pos: egui::Pos2| {
+            base.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        };
         let drag_pos = if self.tab != LIGHTING
             && ui.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
+            && ui.input(|i| i.pointer.press_origin()).is_some_and(here)
         {
             ui.input(|i| i.pointer.interact_pos())
-                .filter(|pos| base.contains(*pos))
+                .filter(|pos| here(*pos))
         } else {
             None
         };
@@ -405,10 +411,13 @@ impl Keyboard {
                 response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
             if response.clicked() && !self.selected.remove(&key.index) {
+                // O ajuste parte do que a primeira tecla já tem; as seguintes entram
+                // sem desfazer o que já foi escolhido.
+                if self.selected.is_empty() {
+                    self.trigger = *trigger;
+                    self.action = changed.then_some(entry);
+                }
                 self.selected.insert(key.index);
-                // O ajuste parte do que a tecla clicada já tem.
-                self.trigger = *trigger;
-                self.action = changed.then_some(entry);
             } else if drag_pos.is_some_and(|pos| rect.contains(pos)) {
                 self.selected.insert(key.index);
             }

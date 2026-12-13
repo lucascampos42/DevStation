@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::export_snapshot;
 use super::util::truncate;
-use super::{export_snapshot, safe_name};
 use crate::modules::history::model::{Message, Role, Session, Source, push_text, transcript};
 
 fn root() -> Result<PathBuf> {
@@ -118,7 +118,7 @@ fn collect_blocks(out: &mut Vec<Message>, role: Role, content: &Value) {
 pub fn trash(session: &Session) -> Result<PathBuf> {
     let source = find_file(session)?;
     let messages = detail(session).unwrap_or_default();
-    let kept = format!("{}.jsonl", safe_name(&session.id));
+    let kept = format!("{}.jsonl", super::trash_stem(session)?);
     let restore = serde_json::json!({
         "file": { "original": source.to_string_lossy(), "kept": kept },
     });

@@ -368,7 +368,7 @@ impl App {
     /// Janela de ajuda: o que o app faz e todos os atalhos de teclado.
     pub(crate) fn show_help(&mut self, ctx: &egui::Context) {
         let cmd = crate::modules::history::ui::widgets::CMD_KEY;
-        let features: [(&str, &str); 7] = [
+        let features: [(&str, &str); 5] = [
             (
                 "Buscar e filtrar",
                 "Busca por título, projeto, id ou texto; filtros por app, período e projeto.",
@@ -388,14 +388,6 @@ impl App {
             (
                 "Lixeira",
                 "Nada é apagado na hora: releia, apague de vez ou esvazie.",
-            ),
-            (
-                "Essenciais",
-                "MCPs e skills recomendados, com o comando de cada agente para copiar.",
-            ),
-            (
-                "Tema",
-                "Siga o sistema ou escolha claro ou escuro no canto superior.",
             ),
         ];
         let shortcuts: Vec<(Vec<&str>, &str)> = vec![

@@ -123,7 +123,11 @@ impl Settings {
         let Ok(raw) = std::fs::read(&path) else {
             return Self::default();
         };
-        serde_json::from_slice(&raw).unwrap_or_default()
+        serde_json::from_slice(&raw).unwrap_or_else(|_| {
+            // O próximo salvamento troca o arquivo; guarda o original antes.
+            let _ = std::fs::copy(&path, path.with_extension("json.bad"));
+            Self::default()
+        })
     }
 
     pub fn save(&self) -> anyhow::Result<()> {

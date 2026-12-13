@@ -1,5 +1,7 @@
 //! Lista de repositórios à esquerda e alterações do repo selecionado à direita.
 
+use std::sync::Arc;
+
 use eframe::egui;
 use egui::{
     Align, Color32, Frame, Label, Layout, Margin, Response, RichText, Sense, Stroke, Ui, Vec2,
@@ -105,6 +107,7 @@ impl Repos {
             });
         if refresh {
             self.selected = None;
+            self.changes = Arc::default();
             self.refresh();
         }
         if reopen {
@@ -220,6 +223,13 @@ impl Repos {
                     })
                     .show(ui, |ui| match changes {
                         Some(changes) => self.detail(ui, &changes),
+                        None if self.selected.is_some() => {
+                            ui.label(
+                                RichText::new("Carregando…")
+                                    .font(theme::ui(12.5))
+                                    .color(theme::faint()),
+                            );
+                        }
                         None => {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(80.0);
@@ -515,7 +525,9 @@ impl Repos {
                                 .truncate(),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !untracked && ui.add(button("Descartar", true)).clicked() {
+                                // Arquivo novo não tem versão no commit para onde voltar.
+                                let new = untracked || code.starts_with('A');
+                                if !new && ui.add(button("Descartar", true)).clicked() {
                                     discard = Some((file.clone(), staged));
                                 }
                                 if staged {

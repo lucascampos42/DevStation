@@ -67,7 +67,7 @@ impl Docker {
                             )),
                             Tab::Volumes => Some((
                                 Action::PruneVolumes,
-                                "Remove volumes sem nenhum container usando",
+                                "Remove volumes anônimos sem nenhum container usando",
                             )),
                         };
                         if let Some((action, hint)) = prune
@@ -132,10 +132,11 @@ impl Docker {
                                 }
                                 Tab::Images => {
                                     for image in &lists.images {
+                                        let reference = image.reference();
                                         let selected =
-                                            self.selected.as_deref() == Some(image.id.as_str());
+                                            self.selected.as_deref() == Some(reference.as_str());
                                         if image_row(ui, image, selected).clicked() {
-                                            self.selected = Some(image.id.clone());
+                                            self.selected = Some(reference);
                                         }
                                         ui.add_space(2.0);
                                     }
@@ -287,7 +288,7 @@ impl Docker {
         let Some(image) = self
             .selected
             .as_ref()
-            .and_then(|id| lists.images.iter().find(|i| &i.id == id))
+            .and_then(|name| lists.images.iter().find(|i| &i.reference() == name))
             .cloned()
         else {
             empty_detail(
@@ -306,7 +307,7 @@ impl Docker {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, "Remover", true).clicked() {
-                    self.ask(Action::RemoveImage(image.id.clone()), &title);
+                    self.ask(Action::RemoveImage(image.reference()), &title);
                 }
             });
         });

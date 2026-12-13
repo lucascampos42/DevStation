@@ -91,9 +91,10 @@ impl Monitor {
                         });
 
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
-                        // Portas vêm do `ss`: fora do Linux o cartão não existe.
+                        // Portas vêm do `ss` ou do `netstat`; no macOS não há cartão.
                         let mut kill = None;
-                        if cfg!(target_os = "linux") {
+                        self.forget_dead_target(&snap);
+                        if cfg!(any(target_os = "linux", windows)) {
                             let half = ((total - GAP) / 2.0).floor();
                             ui.horizontal_top(|ui| {
                                 procs_card(ui, half, ROW_H, &snap, &mut self.show_procs);
@@ -106,6 +107,7 @@ impl Monitor {
                                     &mut self.show_ports,
                                     self.confirm_kill,
                                     self.force_kill,
+                                    self.kill_msg.as_deref(),
                                 );
                             });
                         } else {
@@ -271,10 +273,13 @@ fn head_more(ui: &mut Ui, title: &str, right: &str, open: &mut bool) {
             if pill(ui, "Detalhes").clicked() {
                 *open = true;
             }
-            ui.label(
-                RichText::new(right)
-                    .font(theme::mono(10.5))
-                    .color(theme::faint()),
+            ui.add(
+                Label::new(
+                    RichText::new(right)
+                        .font(theme::mono(10.5))
+                        .color(theme::faint()),
+                )
+                .truncate(),
             );
         });
     });
@@ -300,7 +305,11 @@ impl Monitor {
     /// Janela de saúde SMART: um botão por disco físico. Devolve o dispositivo
     /// que o usuário pediu para consultar.
     fn smart_window(&mut self, ctx: &egui::Context, snap: &Snapshot) -> Option<String> {
-        let disks = physical_disks(&snap.disks);
+        // Montagens virtuais (fuse, overlay) não têm disco para consultar.
+        let disks: Vec<PhysicalDisk> = physical_disks(&snap.disks)
+            .into_iter()
+            .filter(|disk| std::path::Path::new("/sys/block").join(&disk.name).exists())
+            .collect();
         let result = self.smart.lock().ok().and_then(|guard| guard.clone());
         let mut ask = None;
         egui::Window::new("Saúde SMART")
@@ -374,24 +383,17 @@ impl Monitor {
             *guard = Some((device.clone(), "consultando…".to_string()));
         }
         std::thread::spawn(move || {
-            let text = match crate::proc::run("pkexec", &["smartctl", "-H", &device]) {
-                Ok(raw) => {
-                    let lines: Vec<&str> = raw
-                        .lines()
-                        .filter(|line| {
-                            let lower = line.to_lowercase();
-                            lower.contains("result")
-                                || lower.contains("health status")
-                                || lower.contains("overall-health")
-                                || lower.contains("smart support")
-                        })
-                        .collect();
-                    if lines.is_empty() {
-                        "sem veredito na saída do smartctl".to_string()
-                    } else {
-                        lines.join("\n")
-                    }
-                }
+            let text = match crate::proc::output("pkexec", &["smartctl", "-H", &device]) {
+                // Disco com problema faz o smartctl sair com erro: o veredito vale mais
+                // que o código de saída.
+                Ok(out) => match smart_verdict(&String::from_utf8_lossy(&out.stdout)) {
+                    Some(verdict) => verdict,
+                    None if out.status.success() => "sem veredito na saída do smartctl".to_string(),
+                    None => format!(
+                        "smartctl indisponível ou cancelado: {:#}",
+                        crate::proc::failure(&out)
+                    ),
+                },
                 Err(err) => format!("smartctl indisponível ou cancelado: {err:#}"),
             };
             if let Ok(mut guard) = slot.lock() {
@@ -565,7 +567,16 @@ impl Monitor {
         }
     }
 
-    /// Primeiro clique arma o PID; o segundo encerra.
+    /// Processo que sumiu da lista: o próximo a usar o mesmo PID não herda o "Forçar".
+    fn forget_dead_target(&mut self, snap: &Snapshot) {
+        let alive = |pid: &u32| {
+            snap.procs.iter().any(|process| process.pid == *pid)
+                || snap.ports.iter().any(|port| port.pid == *pid)
+        };
+        self.confirm_kill = self.confirm_kill.filter(alive);
+        self.force_kill = self.force_kill.filter(alive);
+    }
+
     /// 1º clique arma; 2º manda SIGTERM; 3º (se ainda vivo) manda SIGKILL.
     fn apply_kill(&mut self, pid: u32) {
         if self.force_kill == Some(pid) {
@@ -587,8 +598,21 @@ impl Monitor {
         } else {
             self.confirm_kill = Some(pid);
             self.force_kill = None;
+            self.kill_msg = None;
         }
     }
+}
+
+/// Linhas do veredito na saída do `smartctl -H`.
+fn smart_verdict(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw
+        .lines()
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            lower.contains("result") || lower.contains("health status")
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn detail_window(
@@ -623,7 +647,6 @@ fn detail_window(
         });
 }
 
-/// Primeiro clique arma, segundo confirma: devolve true em ambos.
 /// Primeiro clique arma, segundo confirma e o terceiro força: devolve true em todos.
 fn kill_button(
     ui: &mut Ui,
@@ -1386,6 +1409,7 @@ fn net_window(ctx: &egui::Context, snap: &Snapshot, open: &mut bool) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ports_card(
     ui: &mut Ui,
     width: f32,
@@ -1394,13 +1418,17 @@ fn ports_card(
     open: &mut bool,
     confirm: Option<u32>,
     force: Option<u32>,
+    msg: Option<&str>,
 ) -> Option<u32> {
     let mut target = None;
     card(ui, width, height, |ui| {
         head_more(
             ui,
             "Portas",
-            &format!("top {LIST_ROWS} de {}", snap.ports.len()),
+            &msg.map_or_else(
+                || format!("top {LIST_ROWS} de {}", snap.ports.len()),
+                str::to_string,
+            ),
             open,
         );
         if snap.ports.is_empty() {
@@ -1409,7 +1437,7 @@ fn ports_card(
                 if snap.seq == 0 {
                     "aguardando amostra…"
                 } else {
-                    "nenhuma porta em escuta (ou `ss` indisponível)"
+                    "nenhuma porta em escuta (ou `ss`/`netstat` indisponível)"
                 },
             );
             return;
@@ -1555,9 +1583,10 @@ fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
                     .color(theme::faint()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if pill(ui, "SMART")
-                    .on_hover_text("Saúde dos discos (smartctl, pede senha)")
-                    .clicked()
+                if cfg!(target_os = "linux")
+                    && pill(ui, "SMART")
+                        .on_hover_text("Saúde dos discos (smartctl, pede senha)")
+                        .clicked()
                 {
                     *open = true;
                 }
@@ -1944,7 +1973,7 @@ mod tests {
         };
         type Card = fn(&mut Ui, f32, f32, &Snapshot, &mut bool);
         let cards: [Card; 2] = [procs_card, |ui, width, height, snap, open| {
-            ports_card(ui, width, height, snap, open, None, None);
+            ports_card(ui, width, height, snap, open, None, None, None);
         }];
         for card_fn in cards {
             let mut width = 0.0;
@@ -1971,6 +2000,34 @@ mod tests {
                 "tabela com {width} pt passa do card ({base} pt)"
             );
         }
+    }
+
+    /// Saída de um disco reprovado, que o smartctl devolve com código 8.
+    #[test]
+    fn failing_disk_keeps_its_verdict() {
+        let raw = "=== START OF READ SMART DATA SECTION ===\n\
+                   SMART overall-health self-assessment test result: FAILED!\n\
+                   Drive failure expected in less than 24 hours. SAVE ALL DATA.\n";
+        assert!(smart_verdict(raw).unwrap().ends_with("FAILED!"));
+        assert!(smart_verdict("Smartctl open device: /dev/sdz failed").is_none());
+    }
+
+    #[test]
+    fn armed_kill_does_not_outlive_the_process() {
+        let mut monitor = Monitor::new(egui::Context::default());
+        monitor.force_kill = Some(42);
+        let mut snap = Snapshot {
+            ports: vec![super::super::PortInfo {
+                pid: 42,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        monitor.forget_dead_target(&snap);
+        assert_eq!(monitor.force_kill, Some(42));
+        snap.ports.clear();
+        monitor.forget_dead_target(&snap);
+        assert_eq!(monitor.force_kill, None);
     }
 
     #[test]

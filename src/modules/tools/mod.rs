@@ -194,7 +194,12 @@ fn parse_timer_line(line: &str) -> Option<Timer> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let index = tokens.iter().position(|token| token.ends_with(".timer"))?;
     let name = tokens[index].to_string();
-    let next = tokens[..index.min(4)].join(" ");
+    // Sem próxima execução, a coluna vem como "-" (ou "n/a" no systemd antigo).
+    let next = if matches!(tokens[0], "-" | "n/a") {
+        String::new()
+    } else {
+        tokens[..index.min(4)].join(" ")
+    };
     let activates = tokens
         .get(index + 1)
         .copied()
@@ -265,5 +270,8 @@ mod tests {
         assert_eq!(timer.name, "shadow.timer");
         assert_eq!(timer.next, "Sun 2026-12-13 00:00:00 -03");
         assert_eq!(timer.activates, "shadow.service");
+
+        let idle = "- - Sat 2026-12-12 00:00:08 -03 19h ago x.timer x.service";
+        assert_eq!(parse_timer_line(idle).unwrap().next, "");
     }
 }

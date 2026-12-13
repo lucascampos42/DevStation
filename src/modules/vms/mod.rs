@@ -2,6 +2,7 @@
 //! a mesma que o virt-manager usa, então os dois enxergam as mesmas VMs.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -96,13 +97,16 @@ pub(crate) struct Vms {
     pub(crate) backup_dir: String,
     confirm: Option<ConfirmRequest>,
     pending: Option<Pending>,
+    /// Ligado enquanto o módulo está à vista.
+    active: Arc<AtomicBool>,
     ctx: egui::Context,
 }
 
 impl Vms {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         let lists = Arc::new(Mutex::new(Lists::default()));
-        spawn_poller(lists.clone(), ctx.clone());
+        let active = Arc::new(AtomicBool::new(false));
+        spawn_poller(lists.clone(), active.clone(), ctx.clone());
         Self {
             lists,
             detail: Arc::default(),
@@ -111,8 +115,13 @@ impl Vms {
             backup_dir: "~/VMs/backup".to_string(),
             confirm: None,
             pending: None,
+            active,
             ctx,
         }
+    }
+
+    pub(crate) fn set_active(&self, on: bool) {
+        self.active.store(on, Ordering::Relaxed);
     }
 
     pub(crate) fn refresh(&self) {
@@ -137,6 +146,8 @@ impl Vms {
         }
         self.selected = Some(name.to_string());
         self.say(None);
+        // A leitura atrasada da VM anterior fica no espaço antigo.
+        self.detail = Arc::default();
         self.load_detail(name.to_string());
     }
 
@@ -176,21 +187,9 @@ impl Vms {
     }
 
     fn run(&self, name: String, action: Action) {
-        let message = self.message.clone();
-        let lists = self.lists.clone();
-        let ctx = self.ctx.clone();
-        self.say(Some(format!("{} {name}…", action.label())));
-        std::thread::spawn(move || {
-            let text = match virsh(&[action.verb(), &name]) {
-                Ok(_) => format!("{}: ok", action.label()),
-                Err(err) => format!("{} falhou: {err:#}", action.label()),
-            };
-            if let Ok(mut guard) = message.lock() {
-                *guard = Some(text);
-            }
-            publish(&lists, read_list());
-            ctx.request_repaint();
-        });
+        let label = format!("{} {name}", action.label());
+        let args = vargs(&[action.verb(), &name]);
+        self.run_command(name, label, args);
     }
 
     fn ask_snapshot_create(&mut self, name: &str) {
@@ -351,11 +350,17 @@ impl Vms {
             .args(["--connect", URI, "--wait", name])
             .spawn();
         let result = match viewer {
-            Ok(_) => Ok("Abrindo a tela no virt-viewer".to_string()),
+            Ok(child) => {
+                proc::reap(child);
+                Ok("Abrindo a tela no virt-viewer".to_string())
+            }
             Err(_) => std::process::Command::new("virt-manager")
                 .args(["--connect", URI, "--show-domain-console", name])
                 .spawn()
-                .map(|_| "Abrindo a tela no virt-manager".to_string())
+                .map(|child| {
+                    proc::reap(child);
+                    "Abrindo a tela no virt-manager".to_string()
+                })
                 .map_err(|_| "Instale virt-viewer ou virt-manager para ver a tela".to_string()),
         };
         self.say(Some(result.unwrap_or_else(|e| e)));
@@ -363,9 +368,18 @@ impl Vms {
 }
 
 fn virsh(args: &[&str]) -> anyhow::Result<String> {
-    let mut all = vec!["-c", URI];
-    all.extend_from_slice(args);
-    proc::run("virsh", &all)
+    // O virsh traduz os estados ("desligado"), e o código compara em inglês.
+    let out = std::process::Command::new("virsh")
+        .args(["-c", URI])
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove("LANGUAGE")
+        .output()
+        .map_err(|err| anyhow::anyhow!("falha ao executar virsh: {err}"))?;
+    if !out.status.success() {
+        return Err(proc::failure(&out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn vargs(parts: &[&str]) -> Vec<String> {
@@ -378,18 +392,15 @@ fn publish(lists: &Arc<Mutex<Lists>>, value: Lists) {
     }
 }
 
-fn spawn_poller(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        loop {
-            let fresh = read_list();
-            let changed = lists
-                .lock()
-                .map(|g| g.vms != fresh.vms || g.error != fresh.error);
-            publish(&lists, fresh);
-            if changed.unwrap_or(true) {
-                ctx.request_repaint();
-            }
-            std::thread::sleep(EVERY);
+fn spawn_poller(lists: Arc<Mutex<Lists>>, active: Arc<AtomicBool>, ctx: egui::Context) {
+    super::poll(active, EVERY, move || {
+        let fresh = read_list();
+        let changed = lists
+            .lock()
+            .map(|g| !g.loaded || g.vms != fresh.vms || g.error != fresh.error);
+        publish(&lists, fresh);
+        if changed.unwrap_or(true) {
+            ctx.request_repaint();
         }
     });
 }
@@ -508,7 +519,8 @@ fn backup(name: &str, root: &Path) -> anyhow::Result<PathBuf> {
     for (target, source) in disks {
         let file = Path::new(&source)
             .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
+            // O alvo no nome: dois discos de pastas diferentes podem se chamar igual.
+            .map(|f| format!("{target}-{}", f.to_string_lossy()))
             .unwrap_or_else(|| format!("{target}.img"));
         let out = dir.join(file);
         let out_str = out.display().to_string();

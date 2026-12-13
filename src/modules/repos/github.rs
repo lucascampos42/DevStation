@@ -93,9 +93,10 @@ impl Ci {
     }
 }
 
-const FAILED: [&str; 5] = [
+const FAILED: [&str; 6] = [
     "FAILURE",
     "TIMED_OUT",
+    "STARTUP_FAILURE",
     "CANCELLED",
     "ACTION_REQUIRED",
     "ERROR",
@@ -143,9 +144,10 @@ impl Run {
     pub(crate) fn ci(&self) -> Ci {
         if self.status != "completed" {
             Ci::Running
-        } else if self.conclusion.as_deref() == Some("success")
-            || self.conclusion.as_deref() == Some("skipped")
-        {
+        } else if matches!(
+            self.conclusion.as_deref(),
+            Some("success" | "skipped" | "neutral")
+        ) {
             Ci::Ok
         } else {
             Ci::Failed
@@ -1142,8 +1144,17 @@ fn repo_row(
     };
     ui.painter()
         .circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 3.5, dot);
+    let right = if repo.is_private {
+        format!("privado · {}", day(&repo.updated_at))
+    } else {
+        day(&repo.updated_at).to_string()
+    };
+    let right = ui
+        .painter()
+        .layout_no_wrap(right, theme::mono(10.5), theme::dim());
     // O texto para antes da coluna da direita (data e estrela).
-    let budget = ((rect.width() - 118.0) / 7.0).max(8.0) as usize;
+    let room = rect.width() - 28.0 - right.size().x - 34.0 - 10.0;
+    let budget = (room / 7.0).max(8.0) as usize;
     ui.painter().text(
         egui::pos2(rect.left() + 28.0, rect.top() + 9.0),
         egui::Align2::LEFT_TOP,
@@ -1152,7 +1163,7 @@ fn repo_row(
         theme::text(),
     );
     let sub = repo.description.as_deref().unwrap_or("sem descrição");
-    let budget = ((rect.width() - 118.0) / 6.0).max(8.0) as usize;
+    let budget = (room / 6.4).max(8.0) as usize;
     ui.painter().text(
         egui::pos2(rect.left() + 28.0, rect.bottom() - 20.0),
         egui::Align2::LEFT_TOP,
@@ -1160,16 +1171,12 @@ fn repo_row(
         theme::mono(10.5),
         theme::faint(),
     );
-    let right = if repo.is_private {
-        format!("privado · {}", day(&repo.updated_at))
-    } else {
-        day(&repo.updated_at).to_string()
-    };
-    ui.painter().text(
-        egui::pos2(rect.right() - 34.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
+    ui.painter().galley(
+        egui::pos2(
+            rect.right() - 34.0 - right.size().x,
+            rect.center().y - right.size().y / 2.0,
+        ),
         right,
-        theme::mono(10.5),
         theme::dim(),
     );
     let star_clicked = super::ui::star(ui, rect, response.id.with("star"), favorite);
@@ -1250,7 +1257,7 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
                         };
                         let key = (repo.clone(), kind);
                         let ids: Vec<u64> = items.iter().map(|i| i.number).collect();
-                        let new = fresh(seen.get(&key), &ids);
+                        let new = newer(seen.get(&key), &ids);
                         for item in items.iter().filter(|i| new.contains(&i.number)) {
                             let what = if kind == "pr" {
                                 "Novo PR"
@@ -1262,7 +1269,7 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
                                 &format!("#{} {} — {}", item.number, item.title, item.author.login),
                             );
                         }
-                        seen.insert(key, ids.into_iter().collect());
+                        seen.entry(key).or_default().extend(ids);
                     }
                     if cfg.ci {
                         let Ok(runs) = gh_json::<Vec<Run>>(&[
@@ -1309,6 +1316,15 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
     });
 }
 
+/// PRs e issues criados depois de tudo o que já foi visto. Fechar um item traz
+/// um mais antigo para dentro do limite da consulta, e esse não é novidade.
+fn newer(old: Option<&HashSet<u64>>, ids: &[u64]) -> Vec<u64> {
+    let top = old.and_then(|old| old.iter().max()).copied().unwrap_or(0);
+    let mut new = fresh(old, ids);
+    new.retain(|id| *id > top);
+    new
+}
+
 /// Itens que não estavam na leitura anterior; sem leitura anterior, nenhum.
 fn fresh(old: Option<&HashSet<u64>>, ids: &[u64]) -> Vec<u64> {
     match old {
@@ -1339,6 +1355,11 @@ mod tests {
         assert!(fresh(None, &[1, 2]).is_empty());
         let old: HashSet<u64> = [1].into();
         assert_eq!(fresh(Some(&old), &[1, 2]), vec![2]);
+
+        let old: HashSet<u64> = [60, 59].into();
+        assert_eq!(newer(Some(&old), &[61, 60, 10]), vec![61]);
+        assert_eq!(newer(Some(&HashSet::new()), &[1]), vec![1]);
+        assert!(newer(None, &[1]).is_empty());
     }
 
     #[test]

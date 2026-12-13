@@ -24,6 +24,9 @@ fn open_read_only() -> Result<Connection> {
 }
 
 pub fn list() -> Result<Vec<Session>> {
+    if !db_path()?.exists() {
+        return Ok(Vec::new());
+    }
     let conn = open_read_only()?;
     let mut stmt = conn.prepare(
         "SELECT s.id,
@@ -115,6 +118,7 @@ pub fn trash(session: &Session) -> Result<PathBuf> {
         let rows = super::dump_rows(&conn, table, filter, &session.id)?;
         tables.push(serde_json::json!({ "table": table, "rows": rows }));
     }
+    super::dump_children(&conn, "sessions", &session.id, &mut tables)?;
     let restore = serde_json::json!({ "db": path.to_string_lossy(), "rows": tables });
     let snapshot = export_snapshot(session, &transcript(&messages), &restore)?;
 

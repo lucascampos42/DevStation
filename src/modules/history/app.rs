@@ -97,6 +97,8 @@ pub(crate) struct App {
     pub(crate) index_version: Arc<AtomicU64>,
     /// O índice passou do teto global e parte do texto ficou de fora.
     pub(crate) index_capped: Arc<AtomicBool>,
+    /// `updated` de cada conversa no índice: a que não mudou não é relida.
+    pub(crate) indexed_at: Arc<Mutex<HashMap<String, i64>>>,
     /// Impressão digital da lista já indexada, para não reler tudo ao atualizar.
     pub(crate) indexed: Option<u64>,
     pub(crate) saved: settings::Settings,
@@ -164,6 +166,7 @@ impl App {
             index_epoch: Arc::new(AtomicU64::new(0)),
             index_version: Arc::new(AtomicU64::new(0)),
             index_capped: Arc::new(AtomicBool::new(false)),
+            indexed_at: Arc::default(),
             indexed: None,
             update: if settings.check_updates {
                 crate::modules::history::update::spawn(ctx)
@@ -229,7 +232,10 @@ impl App {
             .map(|s| crate::modules::history::search::fold(s.title_or_id()))
             .collect();
         self.projects_cache = self.projects();
+        // Já refaz `visible`: são posições em `sessions`, e a lista pode ter encolhido
+        // no meio do quadro.
         self.visible_fp = None;
+        self.refresh_visible();
 
         self.start_index();
     }
@@ -256,6 +262,7 @@ impl App {
         let counts = self.counts.clone();
         let versions = self.index_version.clone();
         let capped = self.index_capped.clone();
+        let indexed_at = self.indexed_at.clone();
         let sessions = self.sessions.clone();
         let ctx = self.ctx.clone();
 
@@ -274,6 +281,21 @@ impl App {
             const BUDGET: usize = 64 << 20;
             let mut used = 0usize;
             for session in sessions {
+                let key = session.key();
+                let unchanged = session.updated > 0
+                    && indexed_at
+                        .lock()
+                        .is_ok_and(|seen| seen.get(&key) == Some(&session.updated));
+                if unchanged
+                    && let Some(len) = index
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&key).map(String::len))
+                    && used + len <= BUDGET
+                {
+                    used += len;
+                    continue;
+                }
                 let messages = sources::detail(&session).unwrap_or_default();
                 let count = messages.iter().filter(|m| m.role != Role::Tool).count();
                 let mut text = model::transcript(&messages);
@@ -292,6 +314,9 @@ impl App {
                     used += folded.len();
                     if let Ok(mut guard) = index.lock() {
                         guard.insert(session.key(), folded);
+                    }
+                    if let Ok(mut seen) = indexed_at.lock() {
+                        seen.insert(key, session.updated);
                     }
                 } else {
                     // Fora do teto: tira a versão antiga para o total não passar dele.
@@ -325,16 +350,8 @@ impl App {
             ),
             project: self.project_filter.clone(),
             period: self.period.key().to_string(),
-            // Maximizada ou em tela cheia, guarda o último tamanho "normal": ao
-            // reabrir sem maximizar, a janela não nasce do tamanho da tela.
-            window: if self.ctx.input(|i| {
-                let vp = i.viewport();
-                vp.maximized == Some(true) || vp.fullscreen == Some(true)
-            }) {
-                self.saved.window
-            } else {
-                Some(self.ctx.input(|i| i.content_rect().size()).into())
-            },
+            // O arquivo é o mesmo do chathist avulso: a janela daqui não é a dele.
+            window: self.saved.window,
             sort: self.sort.key().to_string(),
             list_width: Some(self.list_width.round()),
             check_updates: self.saved.check_updates,

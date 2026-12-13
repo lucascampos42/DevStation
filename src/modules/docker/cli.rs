@@ -95,7 +95,7 @@ pub(crate) fn parse_image(value: &Value) -> Option<Image> {
         return None;
     }
     Some(Image {
-        id: id.chars().take(12).collect(),
+        id: id.trim_start_matches("sha256:").chars().take(12).collect(),
         repository: text(value, "Repository"),
         tag: text(value, "Tag"),
         size: text(value, "Size"),
@@ -183,6 +183,19 @@ mod tests {
         assert_eq!(parse_size("1.5MiB"), Some(1_572_864));
         assert_eq!(parse_size("1,5GiB"), Some(1_610_612_736));
         assert_eq!(parse_size("muitos"), None);
+    }
+
+    #[test]
+    fn image_id_drops_the_digest_prefix() {
+        let image = |tag: &str| {
+            parse_image(&serde_json::json!({
+                "ID": "sha256:18a702e15a99c20797ec", "Repository": "web", "Tag": tag
+            }))
+            .unwrap()
+        };
+        assert_eq!(image("latest").id, "18a702e15a99");
+        assert_eq!(image("latest").reference(), "web:latest");
+        assert_eq!(image("<none>").reference(), "18a702e15a99");
     }
 
     #[test]

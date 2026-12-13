@@ -1,7 +1,7 @@
 //! Execução de comandos externos: sempre com `Command` e argumentos, nunca
 //! montando uma string de shell.
 
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 
 pub(crate) fn output(program: &str, args: &[&str]) -> anyhow::Result<Output> {
     Command::new(program)
@@ -16,6 +16,12 @@ pub(crate) fn run(program: &str, args: &[&str]) -> anyhow::Result<String> {
         return Err(failure(&out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Espera o programa aberto numa thread: sem isso ele vira processo zumbi ao
+/// fechar, enquanto o DevStation continuar rodando.
+pub(crate) fn reap(mut child: Child) {
+    std::thread::spawn(move || child.wait());
 }
 
 /// stdout + stderr, para comandos cujo diagnóstico sai no stderr (docker logs).
@@ -41,28 +47,24 @@ pub(crate) fn notify(title: &str, body: String) {
                 .unwrap_or_else(|| "devstation".to_string());
             let _ = run(
                 "notify-send",
-                &["--app-name", "DevStation", "-i", &icon, &title, &body],
+                // `--`: um título que começa com "-" não vira opção.
+                &["--app-name", "DevStation", "-i", &icon, "--", &title, &body],
             );
         }
         #[cfg(windows)]
         {
-            // Balão do Windows via PowerShell; título e corpo vão como argumentos.
+            // Balão do Windows via PowerShell. Título e corpo vêm de fora (PRs do
+            // GitHub) e vão por variável de ambiente: o que segue `-Command` é
+            // executado como código.
             let script = "[void][Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms');\
                 $n=New-Object System.Windows.Forms.NotifyIcon;\
                 $n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;\
-                $n.ShowBalloonTip(8000,$args[0],$args[1],'Info');Start-Sleep 9;$n.Dispose()";
-            let _ = run(
-                "powershell",
-                &[
-                    "-NoProfile",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    script,
-                    &title,
-                    &body,
-                ],
-            );
+                $n.ShowBalloonTip(8000,$env:DEVSTATION_TITLE,$env:DEVSTATION_BODY,'Info');Start-Sleep 9;$n.Dispose()";
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+                .env("DEVSTATION_TITLE", title)
+                .env("DEVSTATION_BODY", body)
+                .output();
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (title, body);
@@ -96,7 +98,10 @@ pub(crate) fn open_in_editor(editor: &str, dir: &str) -> Result<String, String> 
         .args(&args)
         .arg(dir)
         .spawn()
-        .map(|_| format!("Abrindo no {program}"))
+        .map(|child| {
+            reap(child);
+            format!("Abrindo no {program}")
+        })
         .map_err(|err| format!("Falha ao abrir {program}: {err}"))
 }
 
@@ -117,10 +122,10 @@ pub(crate) fn open_at(editor: &str, file: &str, line: u32) -> Result<String, Str
     command.args(&extra);
     match program {
         // VS Code e os editores que copiaram o seletor `-g arquivo:linha`.
-        "code" | "cursor" | "windsurf" | "trae" | "antigravity" | "zed" => {
+        "code" | "cursor" | "windsurf" | "trae" | "antigravity" => {
             command.arg("-g").arg(&spec);
         }
-        "subl" | "atom" => {
+        "subl" | "atom" | "zed" | "zeditor" => {
             command.arg(&spec);
         }
         "kate" => {
@@ -132,7 +137,10 @@ pub(crate) fn open_at(editor: &str, file: &str, line: u32) -> Result<String, Str
     }
     command
         .spawn()
-        .map(|_| format!("Abrindo {file}:{line} no {program}"))
+        .map(|child| {
+            reap(child);
+            format!("Abrindo {file}:{line} no {program}")
+        })
         .map_err(|err| format!("Falha ao abrir {program}: {err}"))
 }
 
@@ -145,7 +153,9 @@ pub(crate) fn open_url(target: &str) {
     #[cfg(not(any(windows, target_os = "macos")))]
     let program = "xdg-open";
     // Sem shell: o alvo vai como argumento único.
-    let _ = Command::new(program).arg(target).spawn();
+    if let Ok(child) = Command::new(program).arg(target).spawn() {
+        reap(child);
+    }
 }
 
 /// Encerra um processo pedindo que ele feche (SIGTERM / taskkill sem /F).
@@ -203,7 +213,10 @@ pub(crate) fn spawn_in_terminal(argv: &[String], dir: Option<&str>) -> Result<St
             command.current_dir(dir);
         }
         match command.spawn() {
-            Ok(_) => return Ok(format!("Abrindo no terminal ({program})")),
+            Ok(child) => {
+                reap(child);
+                return Ok(format!("Abrindo no terminal ({program})"));
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => return Err(format!("Falha ao abrir {program}: {err}")),
         }

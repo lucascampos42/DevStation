@@ -67,6 +67,15 @@ impl Kind {
         }
     }
 
+    fn done(&self) -> &'static str {
+        match self {
+            Kind::Packages | Kind::Flatpak => "Atualização concluída",
+            Kind::Cache => "Cache do pacman limpo",
+            Kind::Journal => "Journal reduzido",
+            Kind::Orphans(_) => "Pacotes órfãos removidos",
+        }
+    }
+
     fn body(&self) -> &'static str {
         match self {
             Kind::Packages => {
@@ -143,6 +152,8 @@ impl System {
         std::thread::spawn(move || {
             let seq = slot.lock().map(|guard| guard.seq + 1).unwrap_or(1);
             let mut args = vec![
+                // Sem isto, a lista vazia vem com uma linha "-- No entries --".
+                "-q",
                 "-p",
                 "err",
                 "-b",
@@ -156,6 +167,11 @@ impl System {
                 args.extend(["--since", since]);
             }
             let state = match proc::output("journalctl", &args) {
+                Ok(out) if !out.status.success() => LogState {
+                    error: Some(format!("{:#}", proc::failure(&out))),
+                    seq,
+                    ..LogState::default()
+                },
                 Ok(out) => LogState {
                     entries: String::from_utf8_lossy(&out.stdout)
                         .lines()
@@ -213,10 +229,11 @@ impl System {
         let ctx = self.ctx.clone();
         let info = self.info.clone();
         if let Ok(mut guard) = slot.lock() {
-            *guard = Some("Atualizando…".to_string());
+            *guard = Some("Executando…".to_string());
         }
         ctx.request_repaint();
         std::thread::spawn(move || {
+            let done = kind.done();
             let result = match kind {
                 Kind::Packages => proc::run("pkexec", &["pacman", "-Syu", "--noconfirm"]),
                 Kind::Flatpak => proc::run("flatpak", &["update", "-y"]),
@@ -229,7 +246,7 @@ impl System {
                 }
             };
             let text = match result {
-                Ok(_) => "Atualização concluída".to_string(),
+                Ok(_) => done.to_string(),
                 Err(err) => format!("Falha: {err:#}"),
             };
             let seq = info.lock().map(|guard| guard.seq + 1).unwrap_or(1);

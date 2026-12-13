@@ -66,7 +66,10 @@ impl Gpu {
             cmd.env("DRI_PRIME", prime(pci));
         }
         self.message = Some(match cmd.spawn() {
-            Ok(_) => format!("{} aberto", app.name),
+            Ok(child) => {
+                proc::reap(child);
+                format!("{} aberto", app.name)
+            }
             Err(err) => format!("Falha ao abrir {}: {err}", app.name),
         });
     }
@@ -239,28 +242,23 @@ fn set_gpu(dirs: &[PathBuf], id: &str, pci: Option<&str>) -> anyhow::Result<()> 
     let system_file = system.iter().map(|dir| dir.join(id)).find(|p| p.exists());
     let current = std::fs::read_to_string(&user_file).ok();
 
-    // Base: o atalho do sistema, ou o do usuário quando o app só existe lá.
-    let base = match &system_file {
-        Some(path) => std::fs::read_to_string(path)?,
-        None => current
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("atalho {id} não encontrado"))?,
-    };
-
-    match pci {
-        Some(pci) => write(&user_file, &with_gpu(&base, Some(pci))),
-        // Sem placa: com atalho do sistema, some a cópia e o do sistema volta a valer.
-        None if system_file.is_some() && current.is_some_and(|t| is_managed(&t)) => {
-            Ok(std::fs::remove_file(&user_file)?)
+    match (current, &system_file) {
+        // Atalho que o usuário personalizou, ou que só existe na pasta dele: muda só o Exec.
+        (Some(own), system) if system.is_none() || !own.contains(MARK) => {
+            let text = with_gpu(&own, pci);
+            write(&user_file, &text.replace(&format!("{MARK}\n"), ""))
         }
-        None if system_file.is_none() => write(&user_file, &with_gpu(&base, None)),
-        None => Ok(()),
+        (current, Some(system)) => match pci {
+            Some(_) => write(
+                &user_file,
+                &with_gpu(&std::fs::read_to_string(system)?, pci),
+            ),
+            // Sem placa: some a nossa cópia e o atalho do sistema volta a valer.
+            None if current.is_some() => Ok(std::fs::remove_file(&user_file)?),
+            None => Ok(()),
+        },
+        (_, None) => anyhow::bail!("atalho {id} não encontrado"),
     }
-}
-
-/// Cópia ou atalho com DRI_PRIME no Exec: o módulo pode trocar ou apagar.
-fn is_managed(text: &str) -> bool {
-    text.contains(MARK) || text.lines().any(|l| l.starts_with("Exec=env DRI_PRIME="))
 }
 
 /// Reescreve todo `Exec=` (inclusive das ações) com a placa e marca o atalho.
@@ -396,8 +394,15 @@ mod tests {
             "[Desktop Entry]\nName=Meu\nExec=ff\n",
         )
         .unwrap();
+        // Fixar e soltar a placa mantém o que o usuário personalizou.
+        set_gpu(&dirs, "firefox.desktop", Some("0000:26:00.0")).unwrap();
+        let app = &apps(&dirs)[0];
+        assert_eq!((app.name.as_str(), app.gpu.is_some()), ("Meu", true));
         set_gpu(&dirs, "firefox.desktop", None).unwrap();
-        assert!(user.join("firefox.desktop").exists());
+        assert_eq!(
+            std::fs::read_to_string(user.join("firefox.desktop")).unwrap(),
+            "[Desktop Entry]\nName=Meu\nExec=ff\n"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

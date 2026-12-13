@@ -59,7 +59,9 @@ impl History {
         self.app.view = app::View::History;
         self.app.refresh_visible();
         self.app.ensure_detail();
+        self.app.persist_settings();
         let ctx = ui.ctx().clone();
+        self.app.keyboard_nav(&ctx);
 
         egui::Frame::new()
             .inner_margin(Margin {
@@ -103,34 +105,53 @@ impl History {
                         {
                             self.app.reload();
                         }
-                        if !self.app.status.is_empty() {
+                        if !self.app.warnings.is_empty() {
                             ui.add_space(10.0);
                             ui.label(
-                                RichText::new(&self.app.status)
+                                RichText::new(format!(
+                                    "{} fonte(s) com falha",
+                                    self.app.warnings.len()
+                                ))
+                                .font(theme::ui(12.0))
+                                .color(theme::danger()),
+                            )
+                            .on_hover_text(self.app.warnings.join("\n"));
+                        }
+                        if self.app.index_is_capped() {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("busca no texto parcial")
                                     .font(theme::ui(12.0))
-                                    .color(theme::dim()),
+                                    .color(theme::faint()),
+                            )
+                            .on_hover_text(
+                                "O índice passou de 64 MiB: conversas antigas podem não ser \
+                                 achadas pelo conteúdo, só por título e projeto.",
                             );
+                        }
+                        if !self.app.status.is_empty() {
+                            ui.add_space(10.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&self.app.status)
+                                        .font(theme::ui(12.0))
+                                        .color(theme::dim()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&self.app.status);
                         }
                     });
                 });
             });
 
-        // Atalhos: F5 recarrega, F1 abre a ajuda, Esc limpa a seleção.
+        // Atalhos: F5 recarrega, F1 abre a ajuda.
         if !self.app.modal_open() {
             if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
                 self.app.reload();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
                 self.app.help = !self.app.help;
-            }
-            if !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if self.app.selecting {
-                    self.app.exit_selecting();
-                } else if self.app.trash {
-                    self.app.trash = false;
-                    self.app.trash_selected = None;
-                    self.app.trash_messages = None;
-                }
             }
         }
         // Delete pede confirmação antes de mover para a lixeira, como no
@@ -165,6 +186,19 @@ impl History {
 
         self.app.list_panel(ui);
         self.app.detail_panel(ui);
+        // Depois da lista: Esc dentro da busca já foi gasto por ela.
+        if !self.app.modal_open()
+            && !ctx.text_edit_focused()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            if self.app.selecting {
+                self.app.exit_selecting();
+            } else if self.app.trash {
+                self.app.trash = false;
+                self.app.trash_selected = None;
+                self.app.trash_messages = None;
+            }
+        }
         self.app.confirm_modal(&ctx);
         self.app.purge_modal(&ctx);
         self.app.empty_trash_modal(&ctx);

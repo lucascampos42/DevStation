@@ -1,5 +1,6 @@
 //! Gerenciador Docker: containers, imagens, volumes e logs via CLI.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -57,7 +58,7 @@ impl Action {
             Action::RemoveImage(_) => "Removendo imagem",
             Action::RemoveVolume(_) => "Removendo volume",
             Action::PruneImages => "Limpando imagens sem uso",
-            Action::PruneVolumes => "Limpando volumes sem uso",
+            Action::PruneVolumes => "Limpando volumes anônimos sem uso",
         }
     }
 
@@ -70,7 +71,7 @@ impl Action {
             Action::RemoveImage(_) => "Imagem removida".to_string(),
             Action::RemoveVolume(_) => "Volume removido".to_string(),
             Action::PruneImages => "Imagens sem uso removidas".to_string(),
-            Action::PruneVolumes => "Volumes sem uso removidos".to_string(),
+            Action::PruneVolumes => "Volumes anônimos sem uso removidos".to_string(),
         }
     }
 }
@@ -103,6 +104,18 @@ pub(crate) struct Image {
     pub(crate) created: String,
 }
 
+impl Image {
+    /// `nome:tag`, ou o id quando não há tag. Uma imagem com duas tags são duas
+    /// linhas com o mesmo id, que o `docker rmi` recusa.
+    pub(crate) fn reference(&self) -> String {
+        if self.repository == "<none>" || self.tag == "<none>" {
+            self.id.clone()
+        } else {
+            format!("{}:{}", self.repository, self.tag)
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Volume {
     pub(crate) name: String,
@@ -127,13 +140,20 @@ pub(crate) struct Docker {
     action: Arc<Mutex<Option<String>>>,
     pending: Option<Action>,
     confirm: Option<ConfirmRequest>,
+    /// Ligado enquanto as listas estão à vista; desligado, o docker não é consultado.
+    active: Arc<AtomicBool>,
     ctx: egui::Context,
 }
 
 impl Docker {
     pub(crate) fn new(ctx: egui::Context) -> Self {
         let lists = Arc::new(Mutex::new(Lists::default()));
-        spawn_refresh(lists.clone(), ctx.clone());
+        let active = Arc::new(AtomicBool::new(false));
+        let (slot, repaint) = (lists.clone(), ctx.clone());
+        super::poll(active.clone(), Duration::from_secs(3), move || {
+            collect_into(&slot);
+            repaint.request_repaint();
+        });
         Self {
             tab: Tab::Containers,
             selected: None,
@@ -142,8 +162,13 @@ impl Docker {
             action: Arc::new(Mutex::new(None)),
             pending: None,
             confirm: None,
+            active,
             ctx,
         }
+    }
+
+    pub(crate) fn set_active(&self, on: bool) {
+        self.active.store(on, Ordering::Relaxed);
     }
 
     pub(crate) fn entries(&self) -> Vec<Container> {
@@ -179,9 +204,18 @@ impl Docker {
         }
     }
 
-    /// Relê as três listas agora, sem esperar o ciclo de 3 s.
-    pub(crate) fn refresh(&self) {
-        collect_once(self.lists.clone(), self.ctx.clone());
+    /// Relê as três listas e os logs abertos agora, sem esperar o ciclo de 3 s.
+    pub(crate) fn refresh(&mut self) {
+        let (lists, ctx) = (self.lists.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            collect_into(&lists);
+            ctx.request_repaint();
+        });
+        if self.tab == Tab::Containers
+            && let Some(id) = self.selected.clone()
+        {
+            self.load_logs(&id);
+        }
     }
 
     /// Ações que pedem confirmação passam por `ask`; iniciar é imediato.
@@ -208,7 +242,9 @@ impl Docker {
             }
             Action::PruneImages => "Remove imagens sem tag e sem container associado.".to_string(),
             Action::PruneVolumes => {
-                "Remove volumes sem nenhum container usando. Os dados são apagados.".to_string()
+                "Remove volumes anônimos sem nenhum container usando. Os dados são apagados.\n\n\
+                 Volumes com nome ficam; para apagar um deles, use Remover."
+                    .to_string()
             }
             _ => subject.to_string(),
         };
@@ -223,6 +259,7 @@ impl Docker {
 
     fn run_action(&mut self, action: Action) {
         let slot = self.action.clone();
+        let lists = self.lists.clone();
         let ctx = self.ctx.clone();
         if let Ok(mut guard) = slot.lock() {
             *guard = Some(format!("{}…", action.verb()));
@@ -230,13 +267,21 @@ impl Docker {
         ctx.request_repaint();
         std::thread::spawn(move || {
             let message = match cli::act(&action) {
-                Ok(out) if out.is_empty() => action.done(),
-                Ok(out) => out,
+                // A limpeza termina com "Total reclaimed space: …"; as outras só
+                // devolvem o id.
+                Ok(out) => match out.lines().last() {
+                    Some(line) if line.starts_with("Total") => {
+                        format!("{} · {line}", action.done())
+                    }
+                    _ => action.done(),
+                },
                 Err(err) => format!("Falha: {err:#}"),
             };
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some(message);
             }
+            ctx.request_repaint();
+            collect_into(&lists);
             ctx.request_repaint();
         });
     }
@@ -248,17 +293,21 @@ impl Docker {
     }
 
     fn load_logs(&mut self, id: &str) {
-        if let Ok(guard) = self.logs.lock()
-            && guard.as_ref().is_some_and(|(slot_id, _)| slot_id == id)
-        {
-            return;
+        let same = self
+            .logs
+            .lock()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(|(shown, _)| shown == id));
+        // Outro container ganha um espaço novo: a leitura lenta do anterior cai no
+        // antigo. O mesmo container relê por trás, sem apagar o texto da tela.
+        if !same {
+            self.logs = Arc::new(Mutex::new(Some((
+                id.to_string(),
+                "Carregando…".to_string(),
+            ))));
         }
         let slot = self.logs.clone();
         let ctx = self.ctx.clone();
         let id = id.to_string();
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some((id.clone(), "Carregando…".to_string()));
-        }
         ctx.request_repaint();
         std::thread::spawn(move || {
             let text =
@@ -269,23 +318,6 @@ impl Docker {
             ctx.request_repaint();
         });
     }
-}
-
-fn spawn_refresh(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        loop {
-            collect_into(&lists);
-            ctx.request_repaint();
-            std::thread::sleep(Duration::from_secs(3));
-        }
-    });
-}
-
-fn collect_once(lists: Arc<Mutex<Lists>>, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        collect_into(&lists);
-        ctx.request_repaint();
-    });
 }
 
 fn collect_into(lists: &Arc<Mutex<Lists>>) {

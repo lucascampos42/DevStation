@@ -120,7 +120,10 @@ impl Vms {
             .detail
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|detail| detail.autostart))
+            .and_then(|guard| {
+                let detail = guard.as_ref().filter(|detail| detail.name == vm.name)?;
+                Some(detail.autostart)
+            })
             .unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
             if vm.running() {

@@ -127,7 +127,21 @@ pub fn purge(entry: &TrashEntry) -> Result<()> {
 pub fn pending_snapshot(session: &Session) -> Result<PathBuf> {
     Ok(trash_root()?
         .join(session.source.key())
-        .join(format!("{}.json.tmp", safe_name(&session.id))))
+        .join(format!("{}.json.tmp", trash_stem(session)?)))
+}
+
+/// Nome da conversa na lixeira. O Goose reaproveita ids: a segunda conversa com o
+/// mesmo id ganha um número em vez de apagar a primeira.
+pub fn trash_stem(session: &Session) -> Result<String> {
+    let dir = trash_root()?.join(session.source.key());
+    Ok(free_stem(&dir, &safe_name(&session.id)))
+}
+
+fn free_stem(dir: &std::path::Path, name: &str) -> String {
+    std::iter::once(name.to_string())
+        .chain((2..).map(|n| format!("{name}-{n}")))
+        .find(|stem| !dir.join(format!("{stem}.json")).exists())
+        .unwrap_or_default()
 }
 
 /// Move um arquivo, com cópia + remoção quando `rename` não serve (outro disco).
@@ -136,7 +150,11 @@ pub fn move_file(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to).with_context(|| format!("copiar {}", from.display()))?;
+    if let Err(err) = std::fs::copy(from, to) {
+        // Cópia pela metade não pode passar por arquivo bom.
+        let _ = std::fs::remove_file(to);
+        return Err(err).with_context(|| format!("copiar {}", from.display()));
+    }
     if let Err(err) = std::fs::remove_file(from) {
         let _ = std::fs::remove_file(to);
         return Err(err).with_context(|| format!("remover {}", from.display()));
@@ -220,6 +238,33 @@ pub fn dump_rows(
         out.push(serde_json::Value::Object(object));
     }
     Ok(out)
+}
+
+/// Guarda também as linhas das outras tabelas ligadas a `parent`: apagar a
+/// conversa apaga todas em cascata, e elas mudam de versão para versão do app.
+pub fn dump_children(
+    conn: &rusqlite::Connection,
+    parent: &str,
+    id: &str,
+    tables: &mut Vec<serde_json::Value>,
+) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT m.name, f.\"from\"
+           FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+          WHERE m.type = 'table' AND f.\"table\" = ?1",
+    )?;
+    let children: Vec<(String, String)> = stmt
+        .query_map([parent], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (table, column) in children {
+        if tables.iter().any(|saved| saved["table"] == table.as_str()) {
+            continue;
+        }
+        let filter = format!("{} = ?1", quote_ident(&column));
+        let rows = dump_rows(conn, &quote_ident(&table), &filter, id)?;
+        tables.push(serde_json::json!({ "table": table, "rows": rows, "optional": true }));
+    }
+    Ok(())
 }
 
 fn insert_rows(tx: &rusqlite::Transaction, table: &str, rows: &[serde_json::Value]) -> Result<()> {
@@ -332,7 +377,12 @@ pub fn restore(entry: &TrashEntry) -> Result<()> {
         info.get("db").and_then(|d| d.as_str()),
         info.get("rows").and_then(|r| r.as_array()),
     ) {
-        let conn = rusqlite::Connection::open(path).with_context(|| format!("abrir {path}"))?;
+        // Sem criar: um banco vazio no lugar do que sumiu atrapalharia o app de origem.
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .with_context(|| format!("abrir {path}"))?;
         db = Some((conn, tables.clone()));
     }
     let tx = match &db {
@@ -348,7 +398,15 @@ pub fn restore(entry: &TrashEntry) -> Result<()> {
                     .and_then(|r| r.as_array())
                     .cloned()
                     .unwrap_or_default();
-                insert_rows(&tx, name, &rows)?;
+                if table["optional"] == true {
+                    // Extras que podem depender do que o app já limpou: a conversa
+                    // volta mesmo sem eles.
+                    for row in &rows {
+                        let _ = insert_rows(&tx, name, std::slice::from_ref(row));
+                    }
+                } else {
+                    insert_rows(&tx, name, &rows)?;
+                }
             }
             Some(tx)
         }
@@ -359,18 +417,14 @@ pub fn restore(entry: &TrashEntry) -> Result<()> {
         if let Some(parent) = original.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if std::fs::rename(kept, original).is_err() {
-            std::fs::copy(kept, original)
-                .with_context(|| format!("restaurar {}", original.display()))?;
-            std::fs::remove_file(kept)?;
-        }
+        move_file(kept, original)?;
     }
     if let Some(tx) = tx
         && let Err(err) = tx.commit()
     {
         // Desfaz a volta do arquivo para não deixar a conversa pela metade.
         if let Some((kept, original)) = &file {
-            let _ = std::fs::rename(original, kept);
+            let _ = move_file(original, kept);
         }
         return Err(err.into());
     }
@@ -404,6 +458,62 @@ mod restore_tests {
             })
             .unwrap();
         assert_eq!((n, f, b), (7, 1.5, vec![0x00, 0xff, 0x10]));
+    }
+
+    #[test]
+    fn rows_deleted_in_cascade_come_back() {
+        let dir = std::env::temp_dir().join(format!("chathist-cascade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE s (id TEXT PRIMARY KEY);
+             CREATE TABLE blob (hash TEXT PRIMARY KEY);
+             CREATE TABLE inbox (sid TEXT REFERENCES s(id) ON DELETE CASCADE, n INTEGER);
+             CREATE TABLE ref (sid TEXT REFERENCES s(id) ON DELETE CASCADE,
+                               hash TEXT REFERENCES blob(hash));
+             INSERT INTO s VALUES ('a'), ('b');
+             INSERT INTO blob VALUES ('h');
+             INSERT INTO inbox VALUES ('a', 1), ('b', 2);
+             INSERT INTO ref VALUES ('a', 'h');",
+        )
+        .unwrap();
+        let rows = dump_rows(&conn, "s", "id = ?1", "a").unwrap();
+        let mut tables = vec![serde_json::json!({ "table": "s", "rows": rows })];
+        dump_children(&conn, "s", "a", &mut tables).unwrap();
+        assert_eq!(tables.len(), 3);
+        // O blob some enquanto a conversa está na lixeira: só a referência se perde.
+        conn.execute_batch("DELETE FROM s WHERE id = 'a'; DELETE FROM blob;")
+            .unwrap();
+
+        let snapshot = dir.join("a.json");
+        let info = serde_json::json!({ "restore": { "db": path, "rows": tables } });
+        std::fs::write(&snapshot, info.to_string()).unwrap();
+        let entry = TrashEntry {
+            path: snapshot,
+            source: Source::OpenCode,
+            id: "a".into(),
+            title: String::new(),
+            project: String::new(),
+            trashed_at: String::new(),
+        };
+        restore(&entry).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM s"), 2);
+        assert_eq!(count("SELECT n FROM inbox WHERE sid = 'a'"), 1);
+        assert_eq!(count("SELECT count(*) FROM ref"), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn repeated_ids_do_not_overwrite_the_trash() {
+        let dir = std::env::temp_dir().join(format!("chathist-stem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_stem(&dir, "x"), "x");
+        std::fs::write(dir.join("x.json"), "{}").unwrap();
+        assert_eq!(free_stem(&dir, "x"), "x-2");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

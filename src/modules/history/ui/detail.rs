@@ -75,14 +75,14 @@ impl App {
                                 if let Some(detail) =
                                     self.detail.as_ref().filter(|d| d.key == session.key())
                                 {
-                                    let md = model::markdown(session, &detail.messages);
+                                    let md = || model::markdown(session, &detail.messages);
                                     ui.menu_button(
                                         RichText::new("Exportar")
                                             .font(theme::ui(12.5))
                                             .color(theme::dim()),
                                         |ui| {
                                             if ui.button("Copiar como Markdown").clicked() {
-                                                ui.ctx().copy_text(md.clone());
+                                                ui.ctx().copy_text(md());
                                                 export_status = Some(
                                                     "Conversa copiada como Markdown".to_string(),
                                                 );
@@ -90,7 +90,7 @@ impl App {
                                             }
                                             if ui.button("Salvar .md em Downloads").clicked() {
                                                 export_status =
-                                                    Some(match save_markdown(session, &md) {
+                                                    Some(match save_markdown(session, &md()) {
                                                         Ok(path) => {
                                                             format!("Salvo em {}", path.display())
                                                         }
