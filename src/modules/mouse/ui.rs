@@ -3,7 +3,7 @@
 use eframe::egui;
 use egui::{Frame, Margin, RichText, Ui};
 
-use super::{Button, Buttons, Change, FACTORY, Mouse, Setup};
+use super::{Button, Buttons, Change, Mouse, PROBED, SUGGESTED, Setup, TURBO};
 use crate::modules::keyboard::usb_keys;
 use crate::theme;
 use crate::ui::widgets::{hint, hud_card, outlined, pill, primary, tabs};
@@ -29,22 +29,26 @@ const FIXED: u8 = 1;
 /// Respiração, Neon e Onda: o primeiro valor é a velocidade.
 const SPEED: std::ops::RangeInclusive<u8> = 2..=4;
 
-/// Botões que existem no aparelho, na posição do mapa. O esquerdo (0) fica fixo.
-const SLOTS: [(usize, &str); 7] = [
+/// Botões do SM809, na posição do mapa. O esquerdo (0) fica fixo.
+const SLOTS: [(usize, &str); 15] = [
     (1, "Direito"),
     (2, "Clique da roda"),
-    (3, "Lateral: avançar"),
-    (4, "Lateral: voltar"),
-    (5, "DPI +"),
-    (6, "DPI −"),
-    (7, "Botão de tiro"),
+    (3, "DPI +"),
+    (4, "DPI −"),
+    (5, "Lateral 1"),
+    (6, "Lateral 2"),
+    (7, "Lateral 3"),
+    (8, "Lateral 4"),
+    (9, "Lateral 5"),
+    (10, "Lateral 6"),
+    (12, "Lateral 7"),
+    (13, "Lateral 8"),
+    (11, "Lateral 9"),
+    (14, "Clique duplo"),
+    (15, "Abaixo do clique duplo"),
 ];
 
-/// shortcut: gravação travada porque o mapa de fábrica só conhece dois botões
-/// laterais e apagaria os outros; liberar quando o mapa do aparelho for conhecido.
-const CAN_WRITE: bool = false;
-
-const ACTIONS: [(&str, Button); 20] = [
+const ACTIONS: [(&str, Button); 21] = [
     ("Clique esquerdo", [1, 0, 0xF0, 0]),
     ("Clique direito", [1, 0, 0xF1, 0]),
     ("Clique da roda", [1, 0, 0xF2, 0]),
@@ -52,6 +56,7 @@ const ACTIONS: [(&str, Button); 20] = [
     ("Voltar", [1, 0, 0xF3, 0]),
     ("Clique duplo", [0x0A, 0xF0, 50, 2]),
     ("Clique triplo", [0x0A, 0xF0, 50, 3]),
+    ("Clicar sem parar ao segurar", TURBO),
     ("Rolar para cima", [4, 0, 1, 0]),
     ("Rolar para baixo", [4, 0, 2, 0]),
     ("Aumentar DPI", [7, 0, 1, 0]),
@@ -79,21 +84,31 @@ impl Mouse {
         if !self.loaded {
             self.refresh();
         }
-        let Ok((board, written, message, denied, busy)) = self.state.lock().map(|mut s| {
-            (
-                s.board.clone(),
-                s.written.take(),
-                s.message.clone(),
-                s.denied,
-                s.busy,
-            )
-        }) else {
+        let Ok((board, written, message, probing, denied, busy)) =
+            self.state.lock().map(|mut s| {
+                (
+                    s.board.clone(),
+                    s.written.take(),
+                    s.message.clone(),
+                    s.probing,
+                    s.denied,
+                    s.busy,
+                )
+            })
+        else {
             return;
         };
         self.saved = written.or(self.saved);
         if !busy && board != self.seen {
             self.seen.clone_from(&board);
             self.draft = board.as_ref().map(|board| board.setup);
+        }
+
+        let pressed = (probing && self.tab == 1)
+            .then(|| ui.input(|i| i.events.iter().find_map(probed_slot)))
+            .flatten();
+        if pressed.is_some() {
+            self.pressed = pressed;
         }
 
         let mut reload = false;
@@ -144,7 +159,22 @@ impl Mouse {
                             tabs(ui, &["Luz e taxa", "Botões"], &mut self.tab);
                             ui.add_space(8.0);
                             if self.tab == 1 {
-                                if buttons_ui(ui, &mut self.buttons, self.saved, busy) {
+                                if !board.mapped {
+                                    hint(
+                                        ui,
+                                        "O app ainda não conhece a posição dos botões deste modelo, e gravar poderia apagar funções que o mouse não deixa ler de volta.",
+                                    );
+                                    return;
+                                }
+                                if probe_ui(ui, probing, busy, self.pressed) {
+                                    self.pressed = None;
+                                    change = Some(Change::Probe);
+                                }
+                                ui.add_space(8.0);
+                                let lit = self.pressed.filter(|_| probing);
+                                let scroll = pressed.is_some();
+                                if buttons_ui(ui, &mut self.buttons, self.saved, busy, lit, scroll)
+                                {
                                     change = Some(Change::Buttons(self.buttons));
                                 }
                                 return;
@@ -230,7 +260,65 @@ fn setup_ui(ui: &mut Ui, setup: &mut Setup) {
         });
 }
 
-fn buttons_ui(ui: &mut Ui, buttons: &mut Buttons, saved: Option<Buttons>, busy: bool) -> bool {
+/// Botão que mandou a letra da identificação. Pela posição da tecla, para valer
+/// em qualquer layout de teclado.
+fn probed_slot(event: &egui::Event) -> Option<usize> {
+    let egui::Event::Key {
+        key,
+        physical_key,
+        pressed: true,
+        repeat: false,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let name = physical_key.unwrap_or(*key).name();
+    PROBED
+        .zip('A'..)
+        .find(|(_, letter)| name.chars().eq([*letter]))
+        .map(|(slot, _)| slot)
+}
+
+/// Faixa da identificação; devolve se é para começar.
+fn probe_ui(ui: &mut Ui, probing: bool, busy: bool, pressed: Option<usize>) -> bool {
+    let mut start = false;
+    hud_card(ui, |ui| {
+        if probing {
+            let name = SLOTS.iter().find(|(slot, _)| Some(*slot) == pressed);
+            let text = name.map_or("Aperte um botão do mouse…".to_string(), |(_, name)| {
+                format!("Você apertou: {name}")
+            });
+            ui.label(
+                RichText::new(text)
+                    .font(theme::display(18.0))
+                    .color(theme::accent()),
+            );
+            hint(
+                ui,
+                "Os botões estão sem a função normal. Escolha a função na linha destacada e, no fim, clique em Gravar botões para sair da identificação.",
+            );
+        } else {
+            start = ui
+                .add_enabled(!busy, outlined("Identificar botões"))
+                .clicked();
+            hint(
+                ui,
+                "Aperte um botão do mouse e o app mostra qual é. Durante a identificação, cada botão digita uma letra, até você gravar ou fechar o app.",
+            );
+        }
+    });
+    start
+}
+
+fn buttons_ui(
+    ui: &mut Ui,
+    buttons: &mut Buttons,
+    saved: Option<Buttons>,
+    busy: bool,
+    lit: Option<usize>,
+    scroll: bool,
+) -> bool {
     let mut apply = false;
     hud_card(ui, |ui| {
         egui::Grid::new("botões do mouse")
@@ -241,32 +329,33 @@ fn buttons_ui(ui: &mut Ui, buttons: &mut Buttons, saved: Option<Buttons>, busy: 
                 hint(ui, "Clique esquerdo (fixo, para você nunca ficar sem ele)");
                 ui.end_row();
                 for (slot, name) in SLOTS {
-                    hint(ui, name);
+                    if lit == Some(slot) {
+                        let label = ui.label(RichText::new(name).strong().color(theme::accent()));
+                        if scroll {
+                            label.scroll_to_me(Some(egui::Align::Center));
+                        }
+                    } else {
+                        hint(ui, name);
+                    }
                     ui.horizontal(|ui| button_ui(ui, slot, &mut buttons[slot]));
                     ui.end_row();
                 }
             });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            apply = primary(
-                ui,
-                CAN_WRITE && !busy && saved != Some(*buttons),
-                "Gravar botões",
-            );
-            if ui.add(outlined("Padrão de fábrica")).clicked() {
-                *buttons = FACTORY;
+            apply = primary(ui, !busy, "Gravar botões");
+            if ui.add(outlined("Padrão sugerido")).clicked() {
+                *buttons = SUGGESTED;
             }
         });
     });
     ui.add_space(8.0);
     hint(
         ui,
-        if !CAN_WRITE {
-            "Gravação desativada por enquanto: falta mapear os outros botões laterais deste mouse, que perderiam a função."
-        } else if saved.is_some() {
+        if saved.is_some() {
             "Este é o último mapa gravado pelo app: o mouse não informa o que tem."
         } else {
-            "O mouse não informa as funções que tem, então a lista mostra o padrão de fábrica. Gravar troca todas de uma vez: se você já personalizou algum botão, ajuste aqui antes."
+            "O mouse não informa as funções que tem, então a lista mostra uma sugestão, não o que está nele. Gravar troca todas de uma vez: confira a lista antes."
         },
     );
     apply
@@ -284,7 +373,7 @@ fn button_ui(ui: &mut Ui, slot: usize, button: &mut Button) {
     };
     egui::ComboBox::from_id_salt(("função", slot))
         .selected_text(name)
-        .width(180.0)
+        .width(220.0)
         .show_ui(ui, |ui| {
             for (label, action) in ACTIONS {
                 if ui.selectable_label(label == name, label).clicked() && label != name {
@@ -337,6 +426,7 @@ mod tests {
                 name: "USB Gaming Mouse".to_string(),
                 firmware: "3.01".to_string(),
                 setup,
+                mapped: true,
             });
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| mouse.ui(ui));
             output.textures_delta.clear();
@@ -354,11 +444,67 @@ mod tests {
         }
     }
 
+    /// Cada letra gravada na identificação acende a linha do seu botão.
     #[test]
-    fn factory_buttons_have_names_and_keep_the_left_click() {
-        assert_eq!(FACTORY[0], super::super::LEFT_CLICK);
+    fn probe_letters_light_their_button() {
+        let map = super::super::probe_map();
+        assert_eq!(map[..3], SUGGESTED[..3]);
+        let keys = usb_keys();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut mouse = Mouse::new(ctx.clone(), None);
+        mouse.loaded = true;
+        mouse.tab = 1;
+        {
+            let mut state = mouse.state.lock().unwrap();
+            state.probing = true;
+            state.board = Some(Board {
+                name: String::new(),
+                firmware: String::new(),
+                setup: Setup {
+                    color: [0; 3],
+                    effect: 0,
+                    level: 0,
+                    extra: 0,
+                    divisor: 1,
+                },
+                mapped: true,
+            });
+        }
+        for slot in PROBED {
+            let (_, name) = keys.iter().find(|(u, _)| *u == map[slot][2]).unwrap();
+            let input = egui::RawInput {
+                events: [true, false]
+                    .map(|pressed| egui::Event::Key {
+                        key: egui::Key::Z,
+                        physical_key: egui::Key::from_name(name),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .to_vec(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| mouse.ui(ui));
+            output.textures_delta.clear();
+            assert_eq!(mouse.pressed, Some(slot));
+        }
+    }
+
+    #[test]
+    fn suggested_buttons_have_names_and_keep_the_left_click() {
+        assert_eq!(SUGGESTED[0], super::super::LEFT_CLICK);
+        let keys = usb_keys();
         for (slot, name) in SLOTS {
-            assert!(ACTIONS.iter().any(|(_, a)| *a == FACTORY[slot]), "{name}");
+            let button = SUGGESTED[slot];
+            let known = if is_shortcut(button) {
+                // As teclas sugeridas são o número impresso no botão.
+                let key = keys.iter().find(|(usage, _)| *usage == button[2]);
+                key.is_some_and(|(_, key)| name == format!("Lateral {key}"))
+            } else {
+                ACTIONS.iter().any(|(_, action)| *action == button)
+            };
+            assert!(known, "{name}");
         }
         assert!(
             usb_keys()

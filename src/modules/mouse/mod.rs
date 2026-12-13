@@ -3,7 +3,7 @@
 //! Controlador Holtek `04d9:a09f` com firmware 3.x. O protocolo vem da
 //! documentação do sm809-control e do holtek-a09f-config (MIT). A interface não
 //! tem ponto de entrada e por isso o Linux não cria um hidraw para ela: o acesso
-//! é por USB direto. Nada aqui mexe na tabela de DPI ou em macros.
+//! é por USB direto. Nada aqui mexe na tabela de DPI.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +34,8 @@ const EFFECT: u8 = 0x0D;
 const BUTTONS: u8 = 0x12;
 /// O programa do fabricante grava aqui o mapa principal; a 2 é outra camada.
 const BUTTONS_PAGE: u8 = 1;
+/// Também só escrita: 128 bytes por macro.
+const MACRO: u8 = 0x13;
 /// Por onde vão os blocos de 32 bytes.
 const BLOCKS: u8 = 0x03;
 const READ: u8 = 0x80;
@@ -121,36 +123,69 @@ fn candidates(idle: Packet) -> Vec<Key> {
 }
 
 /// Tipo e três valores: `00 modificadores tecla 00`, `01 00 clique 00`,
-/// `03 00 mídia 00`, `04 00 roda 00`, `07 00 DPI 00`, `0A clique intervalo vezes`.
+/// `03 00 mídia 00`, `04 00 roda 00`, `07 00 DPI 00`, `09 modo macro 00`, `0A clique intervalo vezes`.
 type Button = [u8; 4];
 pub(crate) type Buttons = [Button; 16];
 
 const LEFT_CLICK: Button = [1, 0, 0xF0, 0];
-/// De fábrica no SM809 (chave FB1570), da configuração do fabricante.
-const FACTORY: Buttons = [
+/// Só no SM809 se sabe qual botão ocupa cada posição; em outro modelo, gravar
+/// apagaria funções que o mouse não deixa ler de volta.
+const SM809: Key = *b"FB1570";
+/// Ponto de partida para o SM809. Não é o de fábrica: o mapa do fabricante
+/// (firmware 2.1) troca os botões de lugar no 3.01.
+const SUGGESTED: Buttons = [
     LEFT_CLICK,
     [1, 0, 0xF1, 0],
     [1, 0, 0xF2, 0],
-    [1, 0, 0xF4, 0],
-    [1, 0, 0xF3, 0],
     [7, 0, 1, 0],
     [7, 0, 2, 0],
-    [0x0A, 0xF0, 50, 3],
-    [0x0B, 0, 0, 0],
-    [0x0B, 0, 0, 0],
-    [0; 4],
-    [0; 4],
-    [0; 4],
-    [0; 4],
-    [4, 0, 1, 0],
-    [4, 0, 2, 0],
+    [0, 0, 0x1E, 0],
+    [0, 0, 0x1F, 0],
+    [0, 0, 0x20, 0],
+    [1, 0, 0xF4, 0],
+    [1, 0, 0xF3, 0],
+    [0, 0, 0x23, 0],
+    [0, 0, 0x26, 0],
+    [0, 0, 0x24, 0],
+    [0, 0, 0x25, 0],
+    [0x0A, 0xF0, 50, 2],
+    TURBO,
 ];
+
+/// Macro 1, repetida até soltar o botão.
+const TURBO: Button = [9, 2, 1, 0];
+
+/// Uma volta da macro: aperta e solta o clique esquerdo, 10 vezes por segundo.
+/// shortcut: velocidade fixa; virar ajuste se alguém pedir outra.
+fn turbo_macro() -> [u8; 128] {
+    const RELEASE: u8 = 0x80;
+    /// Em passos de 10 ms.
+    const WAIT: u8 = 5;
+    let mut data = [0; 128];
+    // Número de repetições (dois bytes) e pares de espera e tecla.
+    data[..6].copy_from_slice(&[0, 1, WAIT, LEFT_CLICK[2], RELEASE | WAIT, LEFT_CLICK[2]]);
+    data
+}
+
+/// Do primeiro botão que pode não mandar nada ao computador (DPI) em diante.
+const PROBED: std::ops::Range<usize> = 3..16;
+
+/// Mapa provisório da identificação: uma letra por botão, a partir do A.
+fn probe_map() -> Buttons {
+    let mut map = SUGGESTED;
+    for (letter, slot) in (0x04..).zip(PROBED) {
+        map[slot] = [0, 0, letter, 0];
+    }
+    map
+}
 
 /// O que a tela pede para gravar.
 #[derive(Clone, Copy)]
 enum Change {
     Setup(Setup),
     Buttons(Buttons),
+    /// Uma letra em cada botão, até o próximo `Buttons`.
+    Probe,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -170,6 +205,8 @@ struct Board {
     name: String,
     firmware: String,
     setup: Setup,
+    /// Se a posição de cada botão é conhecida neste modelo.
+    mapped: bool,
 }
 
 struct Link {
@@ -234,11 +271,22 @@ impl Link {
     }
 
     fn write_buttons(&self, buttons: &Buttons) -> anyhow::Result<()> {
+        ensure!(
+            self.key == SM809,
+            "os botões deste modelo não são conhecidos"
+        );
         // Sem o clique esquerdo não dá nem para desfazer.
         ensure!(buttons[0] == LEFT_CLICK, "o clique esquerdo não pode mudar");
-        let table = buttons.as_flattened();
+        // Antes do mapa: o botão nunca aponta para uma macro que ainda não existe.
+        if buttons.contains(&TURBO) {
+            self.write_table(MACRO, TURBO[2], &turbo_macro())?;
+        }
+        self.write_table(BUTTONS, BUTTONS_PAGE, buttons.as_flattened())
+    }
+
+    fn write_table(&self, group: u8, page: u8, table: &[u8]) -> anyhow::Result<()> {
         let mut blocks = self.interface.endpoint::<Interrupt, Out>(BLOCKS)?;
-        self.write(BUTTONS, &[BUTTONS_PAGE, table.len() as u8])?;
+        self.write(group, &[page, table.len() as u8])?;
         for block in table.chunks(32) {
             let sent = blocks.transfer_blocking(block.to_vec().into(), TIMEOUT);
             sent.status
@@ -333,21 +381,27 @@ fn run(change: Option<Change>) -> anyhow::Result<Option<Board>> {
         return Ok(None);
     };
     let link = connect(&info)?;
-    match change {
-        Some(Change::Setup(wanted)) => apply(&link, wanted)?,
-        Some(Change::Buttons(buttons)) => {
-            let written = link.write_buttons(&buttons);
-            // Mesmo com falha: deixa na saída a resposta com que `candidates` conta.
-            link.read(RATE)?;
-            written?;
+    let buttons = match change {
+        Some(Change::Buttons(buttons)) => Some(buttons),
+        Some(Change::Probe) => Some(probe_map()),
+        Some(Change::Setup(wanted)) => {
+            apply(&link, wanted)?;
+            None
         }
-        None => {}
+        None => None,
+    };
+    if let Some(buttons) = buttons {
+        let written = link.write_buttons(&buttons);
+        // Mesmo com falha: deixa na saída a resposta com que `candidates` conta.
+        link.read(RATE)?;
+        written?;
     }
     let version = info.device_version();
     Ok(Some(Board {
         name: info.product_string().unwrap_or("Mouse").trim().to_string(),
         firmware: format!("{:x}.{:02x}", version >> 8, version & 0xFF),
         setup: link.setup()?,
+        mapped: link.key == SM809,
     }))
 }
 
@@ -362,6 +416,8 @@ struct State {
     /// Mapa que o mouse acabou de aceitar; a tela recolhe para guardar.
     written: Option<Buttons>,
     message: Option<String>,
+    /// O mouse está com as letras da identificação.
+    probing: bool,
     denied: bool,
     busy: bool,
 }
@@ -376,6 +432,8 @@ pub(crate) struct Mouse {
     /// Último mapa gravado pelo app, já que o mouse não informa o que tem.
     pub(crate) saved: Option<Buttons>,
     buttons: Buttons,
+    /// Último botão reconhecido na identificação.
+    pressed: Option<usize>,
     ctx: egui::Context,
 }
 
@@ -388,7 +446,8 @@ impl Mouse {
             draft: None,
             tab: 0,
             saved,
-            buttons: saved.unwrap_or(FACTORY),
+            buttons: saved.unwrap_or(SUGGESTED),
+            pressed: None,
             ctx,
         }
     }
@@ -422,9 +481,16 @@ impl Mouse {
                     Err(err) => Some(format!("Falha: {err:#}")),
                     Ok(_) => change.map(|change| match change {
                         Change::Setup(_) => "Aplicado e conferido no mouse.".to_string(),
+                        Change::Probe => "Aperte um botão do mouse.".to_string(),
                         Change::Buttons(_) => "Gravado: o mouse confirmou.".to_string(),
                     }),
                 };
+                match change {
+                    // Mesmo com falha: parte das letras pode ter sido gravada.
+                    Some(Change::Probe) => state.probing = true,
+                    Some(Change::Buttons(_)) if result.is_ok() => state.probing = false,
+                    _ => {}
+                }
                 if let (Ok(_), Some(Change::Buttons(buttons))) = (&result, change) {
                     state.written = Some(buttons);
                 }
@@ -432,6 +498,19 @@ impl Mouse {
             }
             ctx.request_repaint();
         });
+    }
+}
+
+/// Fechar o app no meio da identificação não deixa as letras no mouse.
+impl Drop for Mouse {
+    fn drop(&mut self) {
+        // Nos testes não: gravaria no mouse ligado de verdade.
+        if !cfg!(test) && self.state.lock().is_ok_and(|state| state.probing) {
+            let back = self.saved.unwrap_or(self.buttons);
+            if let Err(err) = run(Some(Change::Buttons(back))) {
+                eprintln!("mouse: as funções dos botões não voltaram: {err:#}");
+            }
+        }
     }
 }
 
@@ -452,6 +531,13 @@ mod tests {
         assert_eq!(candidates(idle)[0], *b"FB1570");
         let color = packet(COLOR, &[1, 2, 255]);
         assert_eq!(unscramble(scramble(color, *b"C178FF"), *b"C178FF"), color);
+    }
+
+    #[test]
+    fn turbo_presses_and_releases_the_left_click() {
+        let data = turbo_macro();
+        assert_eq!(data[..8], [0, 1, 5, 0xF0, 0x85, 0xF0, 0, 0]);
+        assert!(data[8..].iter().all(|b| *b == 0));
     }
 
     #[test]
