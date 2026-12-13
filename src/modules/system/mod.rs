@@ -135,7 +135,11 @@ impl System {
     /// Esconde os erros já vistos: a lista volta vazia e só mostra os novos.
     /// Não apaga nada do journal.
     pub(crate) fn clear_logs(&mut self) {
-        self.logs_since = Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        self.logs_since = Some(
+            jiff::ZonedDateTime::now()
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+        );
         if let Ok(mut guard) = self.logs.lock() {
             guard.entries.clear();
         }

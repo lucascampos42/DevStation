@@ -26,10 +26,6 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
-                if self.view == View::Essentials {
-                    self.essentials_detail(ui);
-                    return;
-                }
                 if self.trash {
                     self.trash_detail(ui);
                     return;

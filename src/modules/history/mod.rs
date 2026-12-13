@@ -7,7 +7,6 @@ use egui::{Align, Layout, Margin, RichText, Ui};
 
 pub(crate) mod app;
 mod colors;
-pub(crate) mod essentials;
 pub(crate) mod export;
 pub(crate) mod filters;
 pub(crate) mod model;
@@ -15,7 +14,6 @@ pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod sources;
 pub(crate) mod ui;
-pub(crate) mod update;
 
 use crate::theme;
 use crate::ui::widgets::pill;
@@ -50,13 +48,11 @@ impl History {
     }
 
     pub(crate) fn select(&mut self, key: &str) {
-        self.app.view = app::View::History;
         self.app.trash = false;
         self.app.selected = Some(key.to_string());
     }
 
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
-        self.app.view = app::View::History;
         self.app.refresh_visible();
         self.app.ensure_detail();
         self.app.persist_settings();
@@ -176,8 +172,7 @@ impl History {
             }
         }
 
-        // A cópia não atualiza o próprio índice em `ui`, só em `reload`; ao
-        // voltar para a janela, relê para pegar conversas novas.
+        // Ao voltar para a janela, relê para pegar conversas novas.
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.app.focused {
             self.app.reload();

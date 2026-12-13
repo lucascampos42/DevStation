@@ -7,13 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::Ui;
 
 use crate::modules::history::filters::*;
 use crate::modules::history::model::{self, Message, Role, Session, Source};
 use crate::modules::history::settings;
 use crate::modules::history::sources::{self, TrashEntry};
-use crate::theme;
 
 pub(crate) struct Detail {
     pub(crate) key: String,
@@ -32,21 +30,9 @@ pub(crate) enum RowAction {
     Trash,
 }
 
-/// Aba do cabeçalho.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum View {
-    History,
-    Essentials,
-}
-
 pub(crate) struct App {
-    pub(crate) view: View,
     /// Texto digitado no menu de projetos.
     pub(crate) project_query: String,
-    /// Índice em `essentials::CATALOG` do item aberto.
-    pub(crate) essential: usize,
-    pub(crate) essential_agent: crate::modules::history::essentials::Agent,
-    pub(crate) essential_kind: Option<crate::modules::history::essentials::Kind>,
     pub(crate) sessions: Vec<Session>,
     pub(crate) warnings: Vec<String>,
     pub(crate) filter: String,
@@ -84,7 +70,6 @@ pub(crate) struct App {
     pub(crate) focused: bool,
     pub(crate) scroll_match: bool,
     pub(crate) scroll_list: bool,
-    pub(crate) theme: egui::ThemePreference,
     pub(crate) ctx: egui::Context,
     /// Texto das conversas em minúsculas, para buscar no conteúdo.
     pub(crate) index: Arc<Mutex<HashMap<String, String>>>,
@@ -105,8 +90,6 @@ pub(crate) struct App {
     pub(crate) last_save: Instant,
     /// Largura atual do painel da lista, lida a cada quadro.
     pub(crate) list_width: f32,
-    /// Versão nova encontrada no GitHub, preenchida em segundo plano.
-    pub(crate) update: Arc<Mutex<Option<crate::modules::history::update::Release>>>,
 }
 
 impl App {
@@ -121,11 +104,7 @@ impl App {
                 .collect(),
         };
         let mut app = Self {
-            view: View::History,
             project_query: String::new(),
-            essential: 0,
-            essential_agent: crate::modules::history::essentials::Agent::Claude,
-            essential_kind: None,
             sessions: Vec::new(),
             warnings: Vec::new(),
             filter: String::new(),
@@ -157,8 +136,7 @@ impl App {
             focused: true,
             scroll_match: false,
             scroll_list: false,
-            theme: theme_preference(&settings.theme),
-            ctx: ctx.clone(),
+            ctx,
             index: Arc::new(Mutex::new(HashMap::new())),
             counts: Arc::new(Mutex::new(HashMap::new())),
             sort: SortBy::from_key(&settings.sort),
@@ -168,11 +146,6 @@ impl App {
             index_capped: Arc::new(AtomicBool::new(false)),
             indexed_at: Arc::default(),
             indexed: None,
-            update: if settings.check_updates {
-                crate::modules::history::update::spawn(ctx)
-            } else {
-                Arc::new(Mutex::new(None))
-            },
             saved: settings,
             last_save: Instant::now(),
         };
@@ -336,12 +309,6 @@ impl App {
 
     pub(crate) fn snapshot(&self) -> settings::Settings {
         settings::Settings {
-            theme: match self.theme {
-                egui::ThemePreference::Light => "light",
-                egui::ThemePreference::Dark => "dark",
-                egui::ThemePreference::System => "system",
-            }
-            .to_string(),
             sources: Some(
                 self.enabled
                     .iter()
@@ -350,7 +317,8 @@ impl App {
             ),
             project: self.project_filter.clone(),
             period: self.period.key().to_string(),
-            // O arquivo é o mesmo do chathist avulso: a janela daqui não é a dele.
+            // O arquivo é o mesmo do chathist avulso: tema, janela e versão são só dele.
+            theme: self.saved.theme.clone(),
             window: self.saved.window,
             sort: self.sort.key().to_string(),
             list_width: Some(self.list_width.round()),
@@ -453,7 +421,7 @@ impl App {
         self.project_filter.hash(&mut hasher);
         self.period.key().hash(&mut hasher);
         // Períodos são relativos a hoje: a lista vence à meia-noite.
-        chrono::Local::now().date_naive().hash(&mut hasher);
+        jiff::ZonedDateTime::now().date().hash(&mut hasher);
         self.sort.key().hash(&mut hasher);
         // O texto indexado só muda a lista quando há busca (ou ordenação por
         // tamanho); na indexação inicial não vale refazer a lista a cada conversa.
@@ -477,7 +445,7 @@ impl App {
 
     pub(crate) fn filtered(&self) -> Vec<usize> {
         let needle = crate::modules::history::search::fold(self.filter.trim());
-        let now = chrono::Local::now();
+        let now = jiff::ZonedDateTime::now();
         let index = self.index.lock().ok();
         let mut list = self
             .sessions
@@ -489,7 +457,7 @@ impl App {
                     .as_ref()
                     .is_none_or(|project| &s.project == project)
             })
-            .filter(|(_, s)| self.period.contains(s.updated, now))
+            .filter(|(_, s)| self.period.contains(s.updated, &now))
             .filter(|(i, s)| {
                 needle.is_empty()
                     || self
@@ -551,8 +519,7 @@ impl App {
     }
 
     pub(crate) fn keyboard_nav(&mut self, ctx: &egui::Context) {
-        if self.view != View::History
-            || self.trash
+        if self.trash
             || self.help
             || self.confirm.is_some()
             || self.purge.is_some()
@@ -704,105 +671,6 @@ impl App {
         self.detail_pending = None;
         self.exit_selecting();
         self.reload();
-    }
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.refresh_visible();
-        self.ensure_detail();
-        self.persist_settings();
-        let ctx = ui.ctx().clone();
-
-        // Relê as conversas ao voltar para a janela: o que mudou nos outros apps
-        // aparece sozinho, sem precisar do botão.
-        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        if focused && !self.focused {
-            self.reload();
-        }
-        self.focused = focused;
-        self.keyboard_nav(&ctx);
-        if ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::F5)
-                || i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)
-        }) {
-            self.reload();
-        }
-
-        // Follow live OS theme changes while in "Sistema".
-        if self.theme == egui::ThemePreference::System
-            && let Some(system) = ctx.system_theme()
-        {
-            let light = system == egui::Theme::Light;
-            if light != theme::is_light() {
-                theme::apply_palette(&ctx, light);
-            }
-        }
-
-        let other_modal = self.confirm.is_some() || self.purge.is_some() || self.empty_trash;
-        if !other_modal && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
-            self.help = !self.help;
-        }
-        if self.help {
-            self.show_help(&ctx);
-        }
-
-        // Esc na busca só limpa a busca; não sai do modo nem da lixeira.
-        let escape = !self.modal_open()
-            && !ctx.text_edit_focused()
-            && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if escape && self.selecting {
-            self.exit_selecting();
-        }
-
-        if escape && !self.selecting && self.trash {
-            self.trash = false;
-            self.trash_selected = None;
-            self.trash_messages = None;
-        }
-
-        if !self.help
-            && self.confirm.is_none()
-            && self.purge.is_none()
-            && !self.empty_trash
-            && self.trash
-            && !ctx.text_edit_focused()
-            && ctx.input(|i| i.key_pressed(egui::Key::Delete))
-        {
-            self.purge = self.trash_selected.clone();
-        }
-
-        if !self.help
-            && self.confirm.is_none()
-            && !self.trash
-            && !ctx.text_edit_focused()
-            && ctx.input(|i| i.key_pressed(egui::Key::Delete))
-        {
-            if self.selecting {
-                if !self.checked.is_empty() {
-                    self.confirm = Some(Confirm::Many(self.checked.iter().cloned().collect()));
-                }
-            } else if let Some(key) = self.selected.clone() {
-                self.confirm = Some(Confirm::One(key));
-            }
-        }
-
-        self.header_panel(ui);
-        self.status_panel(ui);
-        self.list_panel(ui);
-        self.detail_panel(ui);
-        self.confirm_modal(&ctx);
-        self.purge_modal(&ctx);
-        self.empty_trash_modal(&ctx);
-        crate::modules::history::ui::widgets::click_ripple(&ctx);
-    }
-}
-
-pub(crate) fn theme_preference(key: &str) -> egui::ThemePreference {
-    match key {
-        "light" => egui::ThemePreference::Light,
-        "dark" => egui::ThemePreference::Dark,
-        _ => egui::ThemePreference::System,
     }
 }
 

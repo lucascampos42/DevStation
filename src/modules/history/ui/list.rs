@@ -139,10 +139,6 @@ impl App {
             .max_size(640.0)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
-                if self.view == View::Essentials {
-                    self.essentials_panel(ui);
-                    return;
-                }
                 if self.trash {
                     self.trash_panel(ui);
                     return;
@@ -313,14 +309,14 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let now = chrono::Local::now();
+                        let now = jiff::ZonedDateTime::now();
                         let clip = ui.clip_rect();
                         let mut group = String::new();
                         let mut measured: Option<f32> = None;
                         let mut first = true;
                         for &index in &visible {
                             let session = &self.sessions[index];
-                            let label = model::date_group(session.updated, now);
+                            let label = model::date_group(session.updated, &now);
                             if self.sort.by_date() && label != group {
                                 group_header(ui, &label, group.is_empty());
                                 group = label;
@@ -613,25 +609,6 @@ pub(crate) fn group_header(ui: &mut Ui, label: &str, first: bool) {
         );
     });
     ui.add_space(2.0);
-}
-
-pub(crate) fn period_chip(ui: &mut Ui, label: &str, active: bool) -> Response {
-    let (text, fill, stroke) = if active {
-        (theme::accent(), theme::accent_soft(), Stroke::NONE)
-    } else {
-        (
-            theme::dim(),
-            Color32::TRANSPARENT,
-            Stroke::new(1.0, theme::hairline()),
-        )
-    };
-    ui.add(
-        Button::new(RichText::new(label).font(theme::ui(12.0)).color(text))
-            .fill(theme::lit(ui, fill))
-            .stroke(stroke)
-            .corner_radius(20)
-            .min_size(egui::vec2(0.0, 25.0)),
-    )
 }
 
 #[cfg(test)]

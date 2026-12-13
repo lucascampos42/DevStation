@@ -49,17 +49,16 @@ impl Period {
     }
 
     /// `updated` em milissegundos; "Hoje" segue o dia do calendário local.
-    pub(crate) fn contains(self, updated: i64, now: chrono::DateTime<chrono::Local>) -> bool {
-        let day = chrono::Duration::days(1);
-        let age = now.timestamp_millis() - updated;
+    pub(crate) fn contains(self, updated: i64, now: &jiff::ZonedDateTime) -> bool {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let age = now.timestamp().as_millisecond() - updated;
         match self {
             Period::Any => true,
-            Period::Today => chrono::DateTime::from_timestamp_millis(updated)
-                .map(|t| t.with_timezone(&chrono::Local).date_naive() == now.date_naive())
-                .unwrap_or(false),
-            Period::Week => age <= (day * 7).num_milliseconds(),
-            Period::Month => age <= (day * 30).num_milliseconds(),
-            Period::Older => age > (day * 30).num_milliseconds(),
+            Period::Today => jiff::Timestamp::from_millisecond(updated)
+                .is_ok_and(|t| t.to_zoned_datetime(now.time_zone().clone()).date() == now.date()),
+            Period::Week => age <= DAY * 7,
+            Period::Month => age <= DAY * 30,
+            Period::Older => age > DAY * 30,
         }
     }
 }

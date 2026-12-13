@@ -140,12 +140,12 @@ impl App {
         let response = pill(ui, text, self.period != Period::Any)
             .on_hover_text("Filtrar pela última atividade");
         menu(&response, 170.0, |ui| {
-            let now = chrono::Local::now();
+            let now = jiff::ZonedDateTime::now();
             for period in Period::ALL {
                 let count = self
                     .sessions
                     .iter()
-                    .filter(|s| period.contains(s.updated, now))
+                    .filter(|s| period.contains(s.updated, &now))
                     .count();
                 if option(ui, self.period == period, period.label(), count).clicked() {
                     self.period = period;

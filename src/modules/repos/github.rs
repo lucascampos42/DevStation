@@ -1297,7 +1297,7 @@ fn spawn_watcher(config: Arc<Mutex<WatchConfig>>, status: Arc<Mutex<String>>) {
                         seen.insert(key, ids.into_iter().collect());
                     }
                 }
-                let now = chrono::Local::now().format("%H:%M");
+                let now = jiff::ZonedDateTime::now().strftime("%H:%M");
                 let text = if errors > 0 {
                     format!("última verificação {now} · {errors} falha(s) no gh")
                 } else {

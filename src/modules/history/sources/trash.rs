@@ -55,10 +55,11 @@ impl TrashEntry {
     }
 
     pub fn trashed_short(&self) -> String {
-        chrono::DateTime::parse_from_rfc3339(&self.trashed_at)
+        self.trashed_at
+            .parse::<jiff::Timestamp>()
             .map(|when| {
-                when.with_timezone(&chrono::Local)
-                    .format("%d/%m %H:%M")
+                when.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%d/%m %H:%M")
                     .to_string()
             })
             .unwrap_or_default()
@@ -183,7 +184,7 @@ pub fn export_snapshot(
         "title": session.title,
         "project": session.project,
         "updated": session.updated,
-        "trashed_at": chrono::Utc::now().to_rfc3339(),
+        "trashed_at": jiff::Timestamp::now().to_string(),
         "transcript": transcript,
         "restore": restore,
     });
@@ -503,7 +504,19 @@ mod restore_tests {
         assert_eq!(count("SELECT count(*) FROM s"), 2);
         assert_eq!(count("SELECT n FROM inbox WHERE sid = 'a'"), 1);
         assert_eq!(count("SELECT count(*) FROM ref"), 0);
+        // O Windows não apaga arquivo aberto.
+        drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// O chathist avulso e as versões antigas gravam o fuso como `+00:00`, não `Z`.
+    #[test]
+    fn reads_trash_dates_in_both_formats() {
+        let parse = |text: &str| text.parse::<jiff::Timestamp>().unwrap();
+        assert_eq!(
+            parse("2026-12-13T10:00:00.123456789+00:00"),
+            parse("2026-12-13T10:00:00.123456789Z")
+        );
     }
 
     #[test]

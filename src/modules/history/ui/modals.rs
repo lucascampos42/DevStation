@@ -5,7 +5,6 @@ use egui::{Align, Button, Frame, Label, Layout, Margin, RichText, Stroke};
 
 use crate::modules::history::app::*;
 use crate::modules::history::sources::{self};
-use crate::modules::history::ui::header::{brand_mark, wordmark};
 use crate::modules::history::ui::widgets::*;
 use crate::theme;
 
@@ -417,19 +416,11 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(520.0);
                 ui.horizontal(|ui| {
-                    brand_mark(ui, 36.0);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        wordmark(ui, 22.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Como usar · {}",
-                                crate::modules::history::ui::header::VERSION
-                            ))
-                            .font(theme::ui(12.5))
-                            .color(theme::faint()),
-                        );
-                    });
+                    ui.label(
+                        RichText::new("Histórico de IA")
+                            .font(theme::display(20.0))
+                            .color(theme::text()),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
@@ -506,12 +497,9 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "chathist {} · MIT",
-                            crate::modules::history::ui::header::VERSION
-                        ))
-                        .font(theme::ui(11.5))
-                        .color(theme::faint()),
+                        RichText::new("derivado do chathist · MIT")
+                            .font(theme::ui(11.5))
+                            .color(theme::faint()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.hyperlink_to(

@@ -1,7 +1,5 @@
 use std::fmt;
 
-use chrono::Datelike;
-
 /// A home do usuário não muda durante a execução; resolver uma vez evita
 /// consultar `BaseDirs` a cada linha da lista.
 fn home_dir() -> &'static str {
@@ -155,15 +153,20 @@ pub fn markdown(session: &Session, messages: &[Message]) -> String {
     out
 }
 
+/// Data local de `updated` em milissegundos; 0 é desconhecida.
+fn local(updated: i64) -> Option<jiff::ZonedDateTime> {
+    jiff::Timestamp::from_millisecond(updated)
+        .ok()
+        .filter(|_| updated > 0)
+        .map(|when| when.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
 /// Rótulo do grupo da lista para uma data de atualização (ms), relativo a `now`.
-pub fn date_group(updated: i64, now: chrono::DateTime<chrono::Local>) -> String {
-    use chrono::Datelike;
-    let Some(when) = chrono::DateTime::from_timestamp_millis(updated).filter(|_| updated > 0)
-    else {
+pub fn date_group(updated: i64, now: &jiff::ZonedDateTime) -> String {
+    let Some(when) = local(updated) else {
         return "Sem data".to_string();
     };
-    let when = when.with_timezone(&chrono::Local);
-    let days = (now.date_naive() - when.date_naive()).num_days();
+    let days = now.date().duration_since(when.date()).as_hours() / 24;
     match days {
         i64::MIN..=0 => "Hoje".to_string(),
         1 => "Ontem".to_string(),
@@ -184,7 +187,7 @@ pub fn date_group(updated: i64, now: chrono::DateTime<chrono::Local>) -> String 
                 "Novembro",
                 "Dezembro",
             ];
-            let month = MONTHS[when.month0() as usize];
+            let month = MONTHS[when.month() as usize - 1];
             if when.year() == now.year() {
                 month.to_string()
             } else {
@@ -231,33 +234,27 @@ impl Session {
         format!("{}/{}", self.source.key(), self.id)
     }
 
-    fn datetime(&self) -> Option<chrono::DateTime<chrono::Local>> {
-        chrono::DateTime::from_timestamp_millis(self.updated)
-            .filter(|_| self.updated > 0)
-            .map(|d| d.with_timezone(&chrono::Local))
-    }
-
     pub fn updated_str(&self) -> String {
-        self.datetime()
-            .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        local(self.updated)
+            .map(|d| d.strftime("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "—".to_string())
     }
 
     /// Compact age for the list column.
     pub fn updated_short(&self) -> String {
-        let Some(dt) = self.datetime() else {
+        let Some(dt) = local(self.updated) else {
             return "—".to_string();
         };
-        let now = chrono::Local::now();
-        let diff = now.signed_duration_since(dt);
-        let minutes = diff.num_minutes();
+        let now = jiff::ZonedDateTime::now();
+        let diff = now.duration_since(&dt);
+        let minutes = diff.as_mins();
         if minutes < 1 {
             "agora".to_string()
         } else if minutes < 60 {
             format!("há {minutes} min")
-        } else if diff.num_hours() < 24 {
-            format!("há {} h", diff.num_hours())
-        } else if diff.num_hours() < 48 {
+        } else if diff.as_hours() < 24 {
+            format!("há {} h", diff.as_hours())
+        } else if diff.as_hours() < 48 {
             "ontem".to_string()
         } else if dt.year() == now.year() {
             format!("{} {}", dt.day(), MONTHS[(dt.month() - 1) as usize])
@@ -372,16 +369,14 @@ mod tests {
 
     #[test]
     fn groups_by_relative_date() {
-        use chrono::TimeZone;
-        let now = chrono::Local
-            .with_ymd_and_hms(2026, 12, 5, 10, 0, 0)
-            .unwrap();
-        let at = |y, m, d| {
-            chrono::Local
-                .with_ymd_and_hms(y, m, d, 9, 0, 0)
+        let zoned = |y, m, d, h| {
+            jiff::civil::date(y, m, d)
+                .at(h, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
                 .unwrap()
-                .timestamp_millis()
         };
+        let now = &zoned(2026, 12, 5, 10);
+        let at = |y, m, d| zoned(y, m, d, 9).timestamp().as_millisecond();
         assert_eq!(date_group(at(2026, 12, 5), now), "Hoje");
         assert_eq!(date_group(at(2026, 12, 4), now), "Ontem");
         assert_eq!(date_group(at(2026, 12, 1), now), "Últimos 7 dias");

@@ -272,16 +272,17 @@ fn parse_timestamp(value: &str) -> i64 {
     if value.trim().is_empty() {
         return 0;
     }
-    for format in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%.f"] {
-        // Com fuso primeiro: o `NaiveDateTime` aceita o texto e ignora o fuso.
-        if let Ok(dt) = chrono::DateTime::parse_from_str(value, format) {
-            return dt.timestamp_millis().max(0);
-        }
-        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(value, format) {
-            return dt.and_utc().timestamp_millis().max(0);
-        }
-    }
-    0
+    let value = value.trim();
+    // Com fuso primeiro: o `DateTime` aceita o texto e ignora o fuso.
+    value
+        .parse::<jiff::Timestamp>()
+        .or_else(|_| {
+            value
+                .parse::<jiff::civil::DateTime>()
+                .and_then(|dt| dt.to_zoned_datetime(jiff::tz::TimeZone::UTC))
+                .map(|dt| dt.timestamp())
+        })
+        .map_or(0, |when| when.as_millisecond().max(0))
 }
 
 fn project_from_uris(raw: &str) -> String {
