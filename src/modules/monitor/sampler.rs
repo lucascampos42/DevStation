@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use sysinfo::{Components, Disks, Gpus, Networks, ProcessesToUpdate, System};
+use sysinfo::{
+    Components, Disks, Gpus, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
+};
 
 use super::{CpuInfo, DiskInfo, GpuInfo, Iface, PortInfo, ProcInfo, Snapshot};
 
@@ -14,7 +16,7 @@ const PORTS_EVERY: u64 = 5;
 
 pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, speed: Arc<AtomicU64>) {
     std::thread::spawn(move || {
-        let mut sys = match System::new_all() {
+        let mut sys = match System::new() {
             Ok(sys) => sys,
             Err(err) => {
                 publish(
@@ -29,6 +31,7 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
         };
         // A primeira leitura de uso precisa de duas amostras espaçadas.
         sys.refresh_cpu_all();
+        refresh_processes(&mut sys);
         std::thread::sleep(Duration::from_millis(300));
 
         // `Gpus` não é `Send`: nasce e morre dentro desta thread.
@@ -46,7 +49,7 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
         loop {
             sys.refresh_cpu_all();
             sys.refresh_memory();
-            sys.refresh_processes(ProcessesToUpdate::All, true);
+            refresh_processes(&mut sys);
             if let Some(nets) = nets.as_mut() {
                 nets.refresh(true);
             }
@@ -97,6 +100,20 @@ pub(crate) fn spawn(slot: Arc<Mutex<Option<Snapshot>>>, ctx: egui::Context, spee
             sleep_interval(&speed);
         }
     });
+}
+
+/// Só processos: por padrão o `sysinfo` lê também cada thread, que aparecia na lista
+/// como um processo repetido e custava a maior parte da coleta.
+fn refresh_processes(sys: &mut System) {
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_cpu()
+            .with_memory()
+            .with_cmd(UpdateKind::OnlyIfNotSet),
+    );
 }
 
 /// Dorme em passos curtos para reagir à troca de tela sem amostrar demais.
@@ -614,10 +631,17 @@ mod tests {
 
     #[test]
     fn collects_real_system_data() {
-        let mut sys = System::new_all().unwrap();
+        let mut sys = System::new().unwrap();
         sys.refresh_cpu_all();
+        sys.refresh_memory();
         std::thread::sleep(Duration::from_millis(50));
         sys.refresh_cpu_all();
+        refresh_processes(&mut sys);
+        assert!(!sys.processes().is_empty());
+        assert!(sys.processes().values().all(|p| {
+            // As do kernel são processos de verdade para o `ps`.
+            p.thread_kind() != Some(sysinfo::ThreadKind::Userland)
+        }));
         let disks = Disks::new_with_refreshed_list().ok();
         let snap = collect(
             1,
