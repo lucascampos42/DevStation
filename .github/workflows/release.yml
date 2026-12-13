@@ -37,3 +37,20 @@ jobs:
         with:
           files: devstation-linux-x86_64.tar.gz
           generate_release_notes: true
+
+  windows:
+    needs: ci
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: zip
+        shell: pwsh
+        run: Compress-Archive -Path target/release/devstation.exe, LICENSE, README.md -DestinationPath devstation-windows-x86_64.zip
+      - name: Publicar no release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: devstation-windows-x86_64.zip
+          generate_release_notes: true

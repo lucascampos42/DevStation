@@ -52,11 +52,12 @@ fn install_files() -> std::io::Result<PathBuf> {
         }
     }
     // Atalho gerado aqui leva a marca MARK e acompanha o binário atual; um
-    // instalado pelo install.sh (sem a marca) nunca é tocado.
+    // instalado pelo install.sh (sem a marca) nunca é tocado. A versão de
+    // desenvolvimento (`cargo run`) também não toma o atalho de uma já instalada.
     let desktop = data.join("applications/devstation.desktop");
     let old = std::fs::read_to_string(&desktop).ok();
     let ours = old.as_ref().is_none_or(|text| text.contains(MARK));
-    if ours {
+    if ours && (old.is_none() || !cfg!(debug_assertions)) {
         let exe = std::env::current_exe()?;
         write_if_changed(&desktop, shortcut(&exe, old.as_deref()).as_bytes())?;
     }

@@ -3,8 +3,21 @@
 
 use std::process::{Child, Command, Output};
 
+/// Comando que roda escondido: no Windows, cada um abriria um console na tela.
+fn background(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 pub(crate) fn output(program: &str, args: &[&str]) -> anyhow::Result<Output> {
-    Command::new(program)
+    background(program)
         .args(args)
         .output()
         .map_err(|err| anyhow::anyhow!("falha ao executar {program}: {err}"))
@@ -60,7 +73,7 @@ pub(crate) fn notify(title: &str, body: String) {
                 $n=New-Object System.Windows.Forms.NotifyIcon;\
                 $n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;\
                 $n.ShowBalloonTip(8000,$env:DEVSTATION_TITLE,$env:DEVSTATION_BODY,'Info');Start-Sleep 9;$n.Dispose()";
-            let _ = Command::new("powershell")
+            let _ = background("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
                 .env("DEVSTATION_TITLE", title)
                 .env("DEVSTATION_BODY", body)

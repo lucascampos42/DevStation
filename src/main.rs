@@ -1,3 +1,6 @@
+// No Windows, sem isto, o app abre com uma janela de console atrás.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod alerts;
 mod app;
 #[cfg(target_os = "linux")]

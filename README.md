@@ -69,11 +69,30 @@ nomes dos módulos e pode ser recolhido ao modo só de ícones pelo botão
 do chathist em `~/.local/share/chathist/settings.json`. O app roda uma vez por
 usuário: abrir de novo traz a janela existente à frente.
 
-### Instalar o atalho no menu
+### Instalar
+
+No Linux, baixe `devstation-linux-x86_64.tar.gz` da
+[última release](https://github.com/lucascampos42/DevStation/releases/latest):
 
 ```sh
-cargo install --path .
-packaging/linux/install.sh
+tar xzf devstation-linux-x86_64.tar.gz
+devstation-linux-x86_64/packaging/linux/install.sh
+```
+
+Do código-fonte, rode `cargo build --release` e depois `packaging/linux/install.sh`.
+O script copia o programa para `~/.local/bin` e cria o atalho no menu, sem `sudo`;
+rodar de novo atualiza.
+
+No Windows, baixe `devstation-windows-x86_64.zip`, extraia e abra o `devstation.exe`.
+É experimental: Sistema, Máquinas virtuais e Mouse só existem no Linux.
+
+### Máquinas virtuais sem pedir senha
+
+Ver as VMs não pede senha. Ligar, desligar, criar snapshot e backup pedem, a menos
+que o usuário esteja no grupo `libvirt` (vale depois de reiniciar):
+
+```sh
+sudo usermod -aG libvirt $USER
 ```
 
 ### Atualizações e releases
