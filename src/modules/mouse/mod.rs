@@ -1,0 +1,409 @@
+//! Mouse: iluminação e taxa de atualização, pela interface de configuração USB.
+//!
+//! Controlador Holtek `04d9:a09f` com firmware 3.x. O protocolo vem da
+//! documentação do sm809-control e do holtek-a09f-config (MIT). A interface não
+//! tem ponto de entrada e por isso o Linux não cria um hidraw para ela: o acesso
+//! é por USB direto. Nada aqui mexe em botões, DPI ou macros.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use eframe::egui;
+use nusb::MaybeFuture;
+use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
+
+mod ui;
+
+const VENDOR: u16 = 0x04D9;
+const PRODUCT: u16 = 0xA09F;
+/// A 0 e a 1 carregam o movimento e os botões: não se toca nelas.
+const CONFIG: u8 = 2;
+/// Relatório de função número 0.
+const FEATURE: u16 = 0x0300;
+const SET_REPORT: u8 = 0x09;
+const GET_REPORT: u8 = 0x01;
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+// Só estes grupos: ler 09, 10, 11 ou 12 trava a interface até reconectar o mouse.
+const FIRMWARE: u8 = 0x00;
+const RATE: u8 = 0x01;
+const COLOR: u8 = 0x0C;
+const EFFECT: u8 = 0x0D;
+const READ: u8 = 0x80;
+
+const OFFSETS: [u8; 8] = [0x25, 0xF6, 0xE4, 0x76, 0x47, 0x54, 0xE6, 0x76];
+/// Seis caracteres hexadecimais, próprios de cada modelo.
+type Key = [u8; 6];
+type Packet = [u8; 8];
+
+/// Comando, seis valores e a soma de conferência.
+fn packet(command: u8, values: &[u8]) -> Packet {
+    let mut packet = [0; 8];
+    packet[0] = command;
+    packet[1..=values.len()].copy_from_slice(values);
+    let sum = packet.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+    packet[7] = 0xFF - sum;
+    packet
+}
+
+/// O mouse só fala embaralhado: troca de posições, chave, rotação e soma.
+fn scramble(p: Packet, k: Key) -> Packet {
+    let mixed = u64::from_be_bytes([
+        p[5],
+        p[4] ^ k[0],
+        p[7] ^ k[1],
+        p[6] ^ k[2],
+        p[1] ^ k[3],
+        p[0] ^ k[4],
+        p[3] ^ k[5],
+        p[2],
+    ]);
+    let mut wire = mixed.rotate_left(3).to_be_bytes();
+    for (byte, offset) in wire.iter_mut().zip(OFFSETS) {
+        *byte = byte.wrapping_add(offset);
+    }
+    wire
+}
+
+/// Desfaz a soma e a rotação, que não dependem da chave.
+fn unwind(mut wire: Packet) -> Packet {
+    for (byte, offset) in wire.iter_mut().zip(OFFSETS) {
+        *byte = byte.wrapping_sub(offset);
+    }
+    u64::from_be_bytes(wire).rotate_right(3).to_be_bytes()
+}
+
+fn unscramble(wire: Packet, k: Key) -> Packet {
+    let v = unwind(wire);
+    [
+        v[5] ^ k[4],
+        v[4] ^ k[3],
+        v[7],
+        v[6] ^ k[5],
+        v[1] ^ k[0],
+        v[0],
+        v[3] ^ k[2],
+        v[2] ^ k[1],
+    ]
+}
+
+/// Chaves possíveis para o que o mouse tem parado na saída. Nas respostas usadas
+/// aqui só o comando e o primeiro valor podem não ser zero, e eles escondem dois
+/// dos seis caracteres; os outros quatro aparecem direto.
+///
+/// Testar as 256 com um pedido de leitura é seguro: errar esses dois caracteres
+/// mantém o bit de leitura e nunca fecha a soma, então o mouse ignora o pacote.
+fn candidates(idle: Packet) -> Vec<Key> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let v = unwind(idle);
+    if ![v[1], v[2], v[3], v[6]].iter().all(|c| HEX.contains(c)) {
+        return Vec::new();
+    }
+    let mut keys: Vec<Key> = HEX
+        .iter()
+        .flat_map(|a| HEX.iter().map(move |b| [v[1], v[2], v[3], *a, *b, v[6]]))
+        .collect();
+    // Mouse recém-ligado: tudo zero, a chave inteira à vista. Depois, as já publicadas.
+    keys.sort_by_key(|k| {
+        (
+            k[3..5] != v[4..6],
+            !matches!(k, b"FB1570" | b"C178FF" | b"FB1313"),
+        )
+    });
+    keys
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Setup {
+    color: [u8; 3],
+    effect: u8,
+    /// Brilho ou velocidade, conforme o efeito.
+    level: u8,
+    /// Muda de sentido a cada efeito e não é documentado: volta como veio.
+    extra: u8,
+    /// 1000 Hz dividido por este número.
+    divisor: u8,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Board {
+    name: String,
+    firmware: String,
+    setup: Setup,
+}
+
+struct Link {
+    interface: nusb::Interface,
+    key: Key,
+}
+
+impl Link {
+    fn receive(&self) -> anyhow::Result<Packet> {
+        let data = self
+            .interface
+            .control_in(
+                ControlIn {
+                    control_type: ControlType::Class,
+                    recipient: Recipient::Interface,
+                    request: GET_REPORT,
+                    value: FEATURE,
+                    index: CONFIG.into(),
+                    length: 8,
+                },
+                TIMEOUT,
+            )
+            .wait()?;
+        Packet::try_from(data.as_slice()).context("resposta incompleta do mouse")
+    }
+
+    /// Manda e espera a resposta ao mesmo comando; `None` se o mouse ignorou.
+    fn ask(&self, command: u8, values: &[u8], tries: u8) -> anyhow::Result<Option<Packet>> {
+        self.interface
+            .control_out(
+                ControlOut {
+                    control_type: ControlType::Class,
+                    recipient: Recipient::Interface,
+                    request: SET_REPORT,
+                    value: FEATURE,
+                    index: CONFIG.into(),
+                    data: &scramble(packet(command, values), self.key),
+                },
+                TIMEOUT,
+            )
+            .wait()?;
+        for _ in 0..tries {
+            std::thread::sleep(Duration::from_millis(5));
+            let reply = unscramble(self.receive()?, self.key);
+            if reply[0] == command {
+                return Ok(Some(reply));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read(&self, group: u8) -> anyhow::Result<Packet> {
+        self.ask(group | READ, &[], 20)?
+            .context("o mouse não respondeu")
+    }
+
+    fn write(&self, group: u8, values: &[u8]) -> anyhow::Result<()> {
+        self.ask(group, values, 20)?
+            .context("o mouse não confirmou a gravação")?;
+        std::thread::sleep(Duration::from_millis(30));
+        Ok(())
+    }
+
+    fn setup(&self) -> anyhow::Result<Setup> {
+        let color = self.read(COLOR)?;
+        let effect = self.read(EFFECT)?;
+        // Por último: a resposta da taxa fica parada na saída, e `candidates`
+        // conta com ela ter um valor só.
+        let rate = self.read(RATE)?;
+        Ok(Setup {
+            color: [color[1], color[2], color[3]],
+            effect: effect[1],
+            level: effect[2],
+            extra: effect[3],
+            divisor: rate[1],
+        })
+    }
+}
+
+/// `None` quando não há mouse compatível ligado.
+fn find() -> anyhow::Result<Option<nusb::DeviceInfo>> {
+    Ok(nusb::list_devices()
+        .wait()
+        .context("falha ao procurar mouses USB")?
+        .find(|d| d.vendor_id() == VENDOR && d.product_id() == PRODUCT))
+}
+
+fn connect(info: &nusb::DeviceInfo) -> anyhow::Result<Link> {
+    let [major, minor] = info.device_version().to_be_bytes();
+    ensure!(
+        major == 3,
+        "firmware {major:x}.{minor:02x} ainda não suportado: só conheço o 3.x"
+    );
+    let interface = info
+        .open()
+        .wait()
+        .context("não foi possível abrir o mouse")?
+        .claim_interface(CONFIG)
+        .wait()
+        .context("a interface de ajuste do mouse está em uso")?;
+    let mut link = Link {
+        interface,
+        key: [0; 6],
+    };
+    // A primeira leitura só descarta uma resposta pendente.
+    link.receive()?;
+    std::thread::sleep(Duration::from_millis(20));
+    for key in candidates(link.receive()?) {
+        link.key = key;
+        if let Some(reply) = link.ask(FIRMWARE | READ, &[], 3)?
+            && reply[1..3] == [major, minor]
+        {
+            return Ok(link);
+        }
+    }
+    anyhow::bail!("o mouse não se identificou; desconecte, conecte de novo e recarregue")
+}
+
+/// Grava só o que mudou e relê: no mouse a gravação é permanente.
+fn apply(link: &Link, wanted: Setup) -> anyhow::Result<()> {
+    let now = link.setup()?;
+    if wanted.color != now.color {
+        link.write(COLOR, &wanted.color)?;
+    }
+    if (wanted.effect, wanted.level, wanted.extra) != (now.effect, now.level, now.extra) {
+        link.write(EFFECT, &[wanted.effect, wanted.level, wanted.extra])?;
+    }
+    if wanted.divisor != now.divisor {
+        link.write(RATE, &[wanted.divisor])?;
+    }
+    ensure!(
+        link.setup()? == wanted,
+        "o mouse não guardou todos os ajustes"
+    );
+    Ok(())
+}
+
+/// Lê o mouse, aplicando antes o que houver.
+fn run(wanted: Option<Setup>) -> anyhow::Result<Option<Board>> {
+    let Some(info) = find()? else {
+        ensure!(wanted.is_none(), "mouse desconectado");
+        return Ok(None);
+    };
+    let link = connect(&info)?;
+    if let Some(wanted) = wanted {
+        apply(&link, wanted)?;
+    }
+    let version = info.device_version();
+    Ok(Some(Board {
+        name: info.product_string().unwrap_or("Mouse").trim().to_string(),
+        firmware: format!("{:x}.{:02x}", version >> 8, version & 0xFF),
+        setup: link.setup()?,
+    }))
+}
+
+fn is_denied(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<nusb::Error>()
+        .is_some_and(|err| err.kind() == nusb::ErrorKind::PermissionDenied)
+}
+
+#[derive(Default)]
+struct State {
+    board: Option<Board>,
+    message: Option<String>,
+    denied: bool,
+    busy: bool,
+}
+
+pub(crate) struct Mouse {
+    state: Arc<Mutex<State>>,
+    loaded: bool,
+    /// Última leitura que a tela recebeu; quando muda, o rascunho recomeça dela.
+    seen: Option<Board>,
+    draft: Option<Setup>,
+    ctx: egui::Context,
+}
+
+impl Mouse {
+    pub(crate) fn new(ctx: egui::Context) -> Self {
+        Self {
+            state: Arc::default(),
+            loaded: false,
+            seen: None,
+            draft: None,
+            ctx,
+        }
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.loaded = true;
+        // Descarta o que não foi aplicado: a tela volta ao que está no mouse.
+        self.seen = None;
+        self.spawn(None);
+    }
+
+    /// Aplica (se houver o quê) e relê, fora da thread da tela e uma vez por vez.
+    fn spawn(&self, wanted: Option<Setup>) {
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if state.busy {
+                return;
+            }
+            state.busy = true;
+        }
+        let state = self.state.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = run(wanted);
+            if let Ok(mut state) = state.lock() {
+                state.busy = false;
+                state.denied = result.as_ref().is_err_and(is_denied);
+                state.message = match &result {
+                    Err(err) => Some(format!("Falha: {err:#}")),
+                    Ok(_) => wanted.map(|_| "Aplicado e conferido no mouse.".to_string()),
+                };
+                state.board = result.ok().flatten();
+            }
+            ctx.request_repaint();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Capturas publicadas de mouses com firmware 3.01 e chaves diferentes.
+    #[test]
+    fn packets_match_the_captures() {
+        assert_eq!(packet(0x83, &[]), [0x83, 0, 0, 0, 0, 0, 0, 0x7C]);
+        assert_eq!(
+            scramble(packet(0x83, &[]), *b"FB1313"),
+            [0x27, 0x27, 0xD5, 0xFF, 0xE4, 0xE5, 0x7E, 0x76]
+        );
+        let idle = [0x27, 0x28, 0xF5, 0xFF, 0xF0, 0x0D, 0x66, 0x76];
+        assert_eq!(scramble([0; 8], *b"FB1570"), idle);
+        assert_eq!(candidates(idle)[0], *b"FB1570");
+        let color = packet(COLOR, &[1, 2, 255]);
+        assert_eq!(unscramble(scramble(color, *b"C178FF"), *b"C178FF"), color);
+    }
+
+    #[test]
+    fn key_is_found_after_a_reply_and_wrong_guesses_are_harmless() {
+        let key = *b"A0B1C2";
+        let keys = candidates(scramble([RATE | READ, 8, 0, 0, 0, 0, 0, 0], key));
+        assert!(keys.contains(&key));
+        for guess in keys.into_iter().filter(|guess| *guess != key) {
+            let seen = unscramble(scramble(packet(FIRMWARE | READ, &[]), guess), key);
+            let sum = seen.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+            assert!(sum != 0xFF && seen[0] & READ != 0);
+        }
+        assert!(candidates([0; 8]).is_empty());
+    }
+
+    /// Muda e devolve cor, efeito e taxa: `cargo test real_mouse -- --ignored`.
+    #[test]
+    #[ignore = "precisa do mouse ligado"]
+    fn real_mouse_round_trip() {
+        let before = run(None).unwrap().expect("mouse ligado");
+        println!("{before:?}");
+        let red = Setup {
+            color: [255, 0, 0],
+            effect: 1,
+            level: 255,
+            extra: 0,
+            divisor: 2,
+        };
+        let changed = run(Some(red));
+        println!("{changed:?}");
+        let restored = run(Some(before.setup));
+        assert_eq!(changed.unwrap().unwrap().setup, red);
+        assert_eq!(restored.unwrap().unwrap(), before);
+    }
+}

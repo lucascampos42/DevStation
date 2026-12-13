@@ -22,10 +22,14 @@ impl App {
             COLLAPSED
         };
         let show_labels = self.rail_expanded;
-        let label_alpha = 1.0;
+        let label_alpha = ui
+            .ctx()
+            .animate_bool_responsive(egui::Id::unique("rail-label-fade"), self.rail_expanded);
         let inner = width - 24.0;
         egui::Panel::left("rail")
             .exact_size(width)
+            .resizable(false)
+            .show_separator_line(false)
             .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -36,6 +40,10 @@ impl App {
                         self.rail_expanded = !self.rail_expanded;
                     }
                     ui.add_space(12.0);
+                    // Dez módulos e Configurações só cabem na altura mínima da janela mais juntos.
+                    if ui.available_height() < 570.0 {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                    }
                     for (index, module) in Module::ALL.iter().copied().enumerate() {
                         let visible = match module {
                             Module::GitHub => self.show_github,
@@ -70,7 +78,6 @@ impl App {
                         {
                             self.module = module;
                         }
-                        // Nove módulos e Configurações cabem na altura mínima da janela.
                         ui.add_space(3.0);
                     }
                     // Configurações no rodapé do menu.
@@ -240,7 +247,7 @@ impl App {
                             ui.add_space(14.0);
                             ui.label(
                                 RichText::new(
-                                    "Ctrl+1…9 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
+                                    "Ctrl+0…9 troca de módulo · Ctrl+, configurações · Ctrl+R relê",
                                 )
                                 .font(theme::mono(11.5))
                                 .color(theme::faint()),
@@ -281,6 +288,7 @@ impl App {
                     Module::Docker => self.docker.ui(ui),
                     Module::Vms => self.vms.ui(ui),
                     Module::Keyboard => self.keyboard.ui(ui),
+                    Module::Mouse => self.mouse.ui(ui),
                     Module::Rgb => self.rgb.ui(ui),
                     Module::System => {
                         system_page(
@@ -487,7 +495,12 @@ fn module_button(
         .on_hover_text(if module == Module::Settings {
             format!("{}\n{} · Ctrl+,", module.title(), module.hint())
         } else {
-            format!("{}\n{} · Ctrl+{}", module.title(), module.hint(), index + 1)
+            format!(
+                "{}\n{} · Ctrl+{}",
+                module.title(),
+                module.hint(),
+                (index + 1) % 10
+            )
         });
 
     let bg = if active {
@@ -659,6 +672,12 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
                 [c + egui::vec2(-4.0, 2.5), c + egui::vec2(4.0, 2.5)],
                 stroke,
             );
+        }
+        Module::Mouse => {
+            // Corpo arredondado, divisão dos botões e a roda.
+            let body = egui::Rect::from_center_size(c, egui::vec2(11.0, 17.0));
+            painter.rect_stroke(body, 5.5, stroke, StrokeKind::Middle);
+            painter.line_segment([c - egui::vec2(0.0, 5.5), c - egui::vec2(0.0, 2.0)], stroke);
         }
         Module::Rgb => {
             // Fan: aro, cubo e pás.

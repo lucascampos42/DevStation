@@ -28,6 +28,7 @@ um módulo, com a mesma interface nativa, leve e sem Electron.
 | **Configurações** | No rodapé do menu: editor padrão (VS Code, Cursor, Antigravity, Trae, Windsurf, Zed…), limiares dos avisos do Monitor (CPU, temperatura e disco), **silenciar por 1 h** e avisos do GitHub (PRs, issues e falhas de CI) |
 | **Máquinas virtuais** | QEMU/KVM via libvirt (`virsh`, as mesmas VMs do virt-manager): lista com estado, detalhes (vCPUs, memória, IP, discos), ligar, desligar, reiniciar, desligar à força, abrir a tela, **snapshots** (criar, reverter e apagar), **autostart** com o host e backup a frio (XML + discos) |
 | **Teclado** | Direto por USB, sem programa extra. Redragon K686 magnético (`2e3c:c365`, testado): ponto de atuação, rapid trigger, função e cor de cada tecla. Só iluminação, ainda sem teste em aparelho: Redragon K552 Kumara, K550, K556, K582, K587 e K589, e Logitech G213, G410, G413, G512, G513, G610, G810 e G Pro |
+| **Mouse** | Só no Linux, direto por USB. Mouses com o controlador Holtek `04d9:a09f` e firmware 3.x (E-Signal LUOM G10, SOLAKAKA SM809 e outros nomes): cor e efeito da luz e taxa de atualização |
 | **RGB do PC** | Placa-mãe e suas portas, memória e GPU via [OpenRGB](https://openrgb.org) (precisa estar instalado): um efeito no PC inteiro ou, em cada dispositivo, efeito, brilho, velocidade e cor LED por LED; pode reaplicar o último visual ao abrir. As peças achadas ficam salvas para a próxima abertura e podem ser renomeadas. Cobre Gigabyte, ASUS, Corsair, MSI e o que mais o OpenRGB reconhecer |
 | **Histórico de IA** | Conversas de OpenCode, Claude Code, Codex, Goose e Antigravity, com busca, filtros, exportação, lixeira e reabertura no terminal |
 
@@ -40,7 +41,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 ### Atalhos
 
-- `Ctrl+1` … `Ctrl+9`: abre Monitor, Repositórios, GitHub, Docker, Máquinas virtuais, Histórico de IA, Sistema, Teclado ou RGB do PC
+- `Ctrl+1` … `Ctrl+9` e `Ctrl+0`: abre os módulos, na ordem do menu
 - `Ctrl+K`: busca global de módulo, repositório, container, conversa ou **trecho de código** no repositório aberto (`rg`; abre o arquivo no editor na linha)
 - `Ctrl+,`: abre Configurações (editor padrão, limiares e notificações)
 - `Ctrl+R`: relê os dados do módulo aberto

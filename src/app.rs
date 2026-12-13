@@ -24,6 +24,8 @@ pub(crate) enum Module {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Vms,
     Keyboard,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Mouse,
     Rgb,
     History,
     /// Fica no rodapé do menu, fora de `ALL`.
@@ -31,12 +33,13 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    /// Sistema (pacman, flatpak, journal, systemd) e VMs (libvirt) só existem no Linux.
+    /// Sistema (pacman, flatpak, journal, systemd), VMs (libvirt) e Mouse (USB direto) só existem no Linux.
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
         Module::System,
         Module::Keyboard,
+        Module::Mouse,
         Module::Rgb,
         Module::Repos,
         Module::GitHub,
@@ -62,6 +65,7 @@ impl Module {
             Module::Vms => "Máquinas virtuais",
             Module::System => "Sistema",
             Module::Keyboard => "Teclado",
+            Module::Mouse => "Mouse",
             Module::Rgb => "RGB do PC",
             Module::Repos => "Repositórios",
             Module::GitHub => "GitHub",
@@ -77,6 +81,7 @@ impl Module {
             Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
             Module::System => "Atualizações, pacotes, ferramentas e GPU",
             Module::Keyboard => "Atuação, função e cor das teclas",
+            Module::Mouse => "Iluminação e taxa de atualização",
             Module::Rgb => "Placa-mãe, memória e GPU via OpenRGB",
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
@@ -92,6 +97,7 @@ impl Module {
             Module::Vms => "vms",
             Module::System => "system",
             Module::Keyboard => "keyboard",
+            Module::Mouse => "mouse",
             Module::Rgb => "rgb",
             Module::Repos => "repos",
             Module::GitHub => "github",
@@ -100,6 +106,8 @@ impl Module {
         }
     }
 
+    /// Mantida para quando a abertura voltar a respeitar o último módulo.
+    #[allow(dead_code)]
     pub(crate) fn from_key(key: &str) -> Self {
         let key = if key == "tools" { "system" } else { key };
         if key == Module::Settings.key() {
@@ -124,6 +132,7 @@ pub(crate) struct App {
     pub(crate) system: System,
     pub(crate) gpu: crate::modules::gpu::Gpu,
     pub(crate) keyboard: crate::modules::keyboard::Keyboard,
+    pub(crate) mouse: crate::modules::mouse::Mouse,
     pub(crate) rgb: crate::modules::rgb::Rgb,
     pub(crate) history: History,
     pub(crate) rail_expanded: bool,
@@ -180,7 +189,7 @@ impl App {
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(settings.check_updates));
         let update = crate::update::spawn(check_updates.clone(), ctx.clone());
         Self {
-            module: Module::from_key(&settings.module),
+            module: Module::Monitor,
             theme,
             monitor,
             docker,
@@ -190,6 +199,7 @@ impl App {
             system,
             gpu: crate::modules::gpu::Gpu::default(),
             keyboard: crate::modules::keyboard::Keyboard::new(ctx.clone()),
+            mouse: crate::modules::mouse::Mouse::new(ctx.clone()),
             rgb: crate::modules::rgb::Rgb::new(ctx.clone(), settings.rgb.clone()),
             history,
             rail_expanded,
@@ -289,13 +299,13 @@ impl App {
 }
 
 impl App {
-    /// Ctrl+1..9 abre um módulo; Ctrl+R relê o que o módulo mostra.
+    /// Ctrl+1..9 e Ctrl+0 abrem um módulo; Ctrl+R relê o que o módulo mostra.
     fn shortcuts(&mut self) {
         let command = self.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
         if !command {
             return;
         }
-        const DIGITS: [egui::Key; 9] = [
+        const DIGITS: [egui::Key; 10] = [
             egui::Key::Num1,
             egui::Key::Num2,
             egui::Key::Num3,
@@ -305,6 +315,7 @@ impl App {
             egui::Key::Num7,
             egui::Key::Num8,
             egui::Key::Num9,
+            egui::Key::Num0,
         ];
         if let Some(module) = DIGITS
             .iter()
@@ -324,6 +335,7 @@ impl App {
                 Module::Docker => self.docker.refresh(),
                 Module::Vms => self.vms.refresh(),
                 Module::Keyboard => self.keyboard.refresh(),
+                Module::Mouse => self.mouse.refresh(),
                 Module::Rgb => self.rgb.refresh(),
                 Module::System => {
                     self.system.refresh();
