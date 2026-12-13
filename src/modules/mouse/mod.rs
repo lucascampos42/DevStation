@@ -1,9 +1,9 @@
-//! Mouse: iluminação e taxa de atualização, pela interface de configuração USB.
+//! Mouse: iluminação, taxa de atualização e função dos botões, pela interface de configuração USB.
 //!
 //! Controlador Holtek `04d9:a09f` com firmware 3.x. O protocolo vem da
 //! documentação do sm809-control e do holtek-a09f-config (MIT). A interface não
 //! tem ponto de entrada e por isso o Linux não cria um hidraw para ela: o acesso
-//! é por USB direto. Nada aqui mexe em botões, DPI ou macros.
+//! é por USB direto. Nada aqui mexe na tabela de DPI ou em macros.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use eframe::egui;
 use nusb::MaybeFuture;
-use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
+use nusb::transfer::{ControlIn, ControlOut, ControlType, Interrupt, Out, Recipient};
 
 mod ui;
 
@@ -30,6 +30,12 @@ const FIRMWARE: u8 = 0x00;
 const RATE: u8 = 0x01;
 const COLOR: u8 = 0x0C;
 const EFFECT: u8 = 0x0D;
+/// Só escrita: o mouse confirma que recebeu, mas não devolve o conteúdo.
+const BUTTONS: u8 = 0x12;
+/// O programa do fabricante grava aqui o mapa principal; a 2 é outra camada.
+const BUTTONS_PAGE: u8 = 1;
+/// Por onde vão os blocos de 32 bytes.
+const BLOCKS: u8 = 0x03;
 const READ: u8 = 0x80;
 
 const OFFSETS: [u8; 8] = [0x25, 0xF6, 0xE4, 0x76, 0x47, 0x54, 0xE6, 0x76];
@@ -114,6 +120,39 @@ fn candidates(idle: Packet) -> Vec<Key> {
     keys
 }
 
+/// Tipo e três valores: `00 modificadores tecla 00`, `01 00 clique 00`,
+/// `03 00 mídia 00`, `04 00 roda 00`, `07 00 DPI 00`, `0A clique intervalo vezes`.
+type Button = [u8; 4];
+pub(crate) type Buttons = [Button; 16];
+
+const LEFT_CLICK: Button = [1, 0, 0xF0, 0];
+/// De fábrica no SM809 (chave FB1570), da configuração do fabricante.
+const FACTORY: Buttons = [
+    LEFT_CLICK,
+    [1, 0, 0xF1, 0],
+    [1, 0, 0xF2, 0],
+    [1, 0, 0xF4, 0],
+    [1, 0, 0xF3, 0],
+    [7, 0, 1, 0],
+    [7, 0, 2, 0],
+    [0x0A, 0xF0, 50, 3],
+    [0x0B, 0, 0, 0],
+    [0x0B, 0, 0, 0],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [0; 4],
+    [4, 0, 1, 0],
+    [4, 0, 2, 0],
+];
+
+/// O que a tela pede para gravar.
+#[derive(Clone, Copy)]
+enum Change {
+    Setup(Setup),
+    Buttons(Buttons),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Setup {
     color: [u8; 3],
@@ -194,6 +233,25 @@ impl Link {
         Ok(())
     }
 
+    fn write_buttons(&self, buttons: &Buttons) -> anyhow::Result<()> {
+        // Sem o clique esquerdo não dá nem para desfazer.
+        ensure!(buttons[0] == LEFT_CLICK, "o clique esquerdo não pode mudar");
+        let table = buttons.as_flattened();
+        let mut blocks = self.interface.endpoint::<Interrupt, Out>(BLOCKS)?;
+        self.write(BUTTONS, &[BUTTONS_PAGE, table.len() as u8])?;
+        for block in table.chunks(32) {
+            let sent = blocks.transfer_blocking(block.to_vec().into(), TIMEOUT);
+            sent.status
+                .context("gravação interrompida; aplique de novo")?;
+            ensure!(
+                sent.actual_len == block.len(),
+                "gravação incompleta; aplique de novo"
+            );
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
     fn setup(&self) -> anyhow::Result<Setup> {
         let color = self.read(COLOR)?;
         let effect = self.read(EFFECT)?;
@@ -269,14 +327,21 @@ fn apply(link: &Link, wanted: Setup) -> anyhow::Result<()> {
 }
 
 /// Lê o mouse, aplicando antes o que houver.
-fn run(wanted: Option<Setup>) -> anyhow::Result<Option<Board>> {
+fn run(change: Option<Change>) -> anyhow::Result<Option<Board>> {
     let Some(info) = find()? else {
-        ensure!(wanted.is_none(), "mouse desconectado");
+        ensure!(change.is_none(), "mouse desconectado");
         return Ok(None);
     };
     let link = connect(&info)?;
-    if let Some(wanted) = wanted {
-        apply(&link, wanted)?;
+    match change {
+        Some(Change::Setup(wanted)) => apply(&link, wanted)?,
+        Some(Change::Buttons(buttons)) => {
+            let written = link.write_buttons(&buttons);
+            // Mesmo com falha: deixa na saída a resposta com que `candidates` conta.
+            link.read(RATE)?;
+            written?;
+        }
+        None => {}
     }
     let version = info.device_version();
     Ok(Some(Board {
@@ -294,6 +359,8 @@ fn is_denied(err: &anyhow::Error) -> bool {
 #[derive(Default)]
 struct State {
     board: Option<Board>,
+    /// Mapa que o mouse acabou de aceitar; a tela recolhe para guardar.
+    written: Option<Buttons>,
     message: Option<String>,
     denied: bool,
     busy: bool,
@@ -305,16 +372,23 @@ pub(crate) struct Mouse {
     /// Última leitura que a tela recebeu; quando muda, o rascunho recomeça dela.
     seen: Option<Board>,
     draft: Option<Setup>,
+    tab: usize,
+    /// Último mapa gravado pelo app, já que o mouse não informa o que tem.
+    pub(crate) saved: Option<Buttons>,
+    buttons: Buttons,
     ctx: egui::Context,
 }
 
 impl Mouse {
-    pub(crate) fn new(ctx: egui::Context) -> Self {
+    pub(crate) fn new(ctx: egui::Context, saved: Option<Buttons>) -> Self {
         Self {
             state: Arc::default(),
             loaded: false,
             seen: None,
             draft: None,
+            tab: 0,
+            saved,
+            buttons: saved.unwrap_or(FACTORY),
             ctx,
         }
     }
@@ -327,7 +401,7 @@ impl Mouse {
     }
 
     /// Aplica (se houver o quê) e relê, fora da thread da tela e uma vez por vez.
-    fn spawn(&self, wanted: Option<Setup>) {
+    fn spawn(&self, change: Option<Change>) {
         {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -340,14 +414,20 @@ impl Mouse {
         let state = self.state.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let result = run(wanted);
+            let result = run(change);
             if let Ok(mut state) = state.lock() {
                 state.busy = false;
                 state.denied = result.as_ref().is_err_and(is_denied);
                 state.message = match &result {
                     Err(err) => Some(format!("Falha: {err:#}")),
-                    Ok(_) => wanted.map(|_| "Aplicado e conferido no mouse.".to_string()),
+                    Ok(_) => change.map(|change| match change {
+                        Change::Setup(_) => "Aplicado e conferido no mouse.".to_string(),
+                        Change::Buttons(_) => "Gravado: o mouse confirmou.".to_string(),
+                    }),
                 };
+                if let (Ok(_), Some(Change::Buttons(buttons))) = (&result, change) {
+                    state.written = Some(buttons);
+                }
                 state.board = result.ok().flatten();
             }
             ctx.request_repaint();
@@ -400,9 +480,9 @@ mod tests {
             extra: 0,
             divisor: 2,
         };
-        let changed = run(Some(red));
+        let changed = run(Some(Change::Setup(red)));
         println!("{changed:?}");
-        let restored = run(Some(before.setup));
+        let restored = run(Some(Change::Setup(before.setup)));
         assert_eq!(changed.unwrap().unwrap().setup, red);
         assert_eq!(restored.unwrap().unwrap(), before);
     }

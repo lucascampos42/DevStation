@@ -17,6 +17,8 @@ mod layout;
 mod ui;
 mod wired;
 
+pub(in crate::modules) use ui::usb_keys;
+
 use layout::{FN, KEYS};
 
 const VENDOR: u16 = 0x2E3C;

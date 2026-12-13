@@ -81,7 +81,7 @@ impl Module {
             Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
             Module::System => "Atualizações, pacotes, ferramentas e GPU",
             Module::Keyboard => "Atuação, função e cor das teclas",
-            Module::Mouse => "Iluminação e taxa de atualização",
+            Module::Mouse => "Iluminação, taxa de atualização e botões",
             Module::Rgb => "Placa-mãe, memória e GPU via OpenRGB",
             Module::Repos => "Git, status, branches e alterações",
             Module::GitHub => "Projetos, PRs, issues e avisos",
@@ -199,7 +199,7 @@ impl App {
             system,
             gpu: crate::modules::gpu::Gpu::default(),
             keyboard: crate::modules::keyboard::Keyboard::new(ctx.clone()),
-            mouse: crate::modules::mouse::Mouse::new(ctx.clone()),
+            mouse: crate::modules::mouse::Mouse::new(ctx.clone(), settings.mouse_buttons),
             rgb: crate::modules::rgb::Rgb::new(ctx.clone(), settings.rgb.clone()),
             history,
             rail_expanded,
@@ -278,6 +278,7 @@ impl App {
             show_docker: self.show_docker,
             show_vms: self.show_vms,
             rgb: self.rgb.saved.clone(),
+            mouse_buttons: self.mouse.saved,
         }
     }
 

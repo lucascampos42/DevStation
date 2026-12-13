@@ -103,6 +103,19 @@ fn full_name(key: &layout::Key) -> String {
     }
 }
 
+/// Código USB e nome das teclas, sem as modificadoras.
+pub(in crate::modules) fn usb_keys() -> Vec<(u8, String)> {
+    let own = KEYS
+        .iter()
+        .filter(|key| key.usage < 0xE0)
+        .map(|key| (key.usage, full_name(key)));
+    let extras = EXTRAS
+        .iter()
+        .filter(|(_, entry)| entry[0] == 0)
+        .map(|(name, entry)| (entry[1], (*name).to_string()));
+    own.chain(extras).collect()
+}
+
 fn action_name(entry: [u8; 4]) -> String {
     if let Some((name, _)) = EXTRAS.iter().find(|(_, extra)| *extra == entry) {
         return (*name).to_string();

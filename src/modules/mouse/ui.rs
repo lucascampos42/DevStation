@@ -1,11 +1,12 @@
-//! Tela do mouse: efeito, cor e taxa de atualização.
+//! Tela do mouse: luz, taxa de atualização e função dos botões.
 
 use eframe::egui;
 use egui::{Frame, Margin, RichText, Ui};
 
-use super::{Mouse, Setup};
+use super::{Button, Buttons, Change, FACTORY, Mouse, Setup};
+use crate::modules::keyboard::usb_keys;
 use crate::theme;
-use crate::ui::widgets::{hint, hud_card, outlined, pill, primary};
+use crate::ui::widgets::{hint, hud_card, outlined, pill, primary, tabs};
 
 const UDEV: &str = r#"echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04d9", ATTR{idProduct}=="a09f", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-devstation-mouse.rules && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=04d9"#;
 
@@ -28,25 +29,71 @@ const FIXED: u8 = 1;
 /// Respiração, Neon e Onda: o primeiro valor é a velocidade.
 const SPEED: std::ops::RangeInclusive<u8> = 2..=4;
 
+/// Botões que existem no aparelho, na posição do mapa. O esquerdo (0) fica fixo.
+const SLOTS: [(usize, &str); 7] = [
+    (1, "Direito"),
+    (2, "Clique da roda"),
+    (3, "Lateral: avançar"),
+    (4, "Lateral: voltar"),
+    (5, "DPI +"),
+    (6, "DPI −"),
+    (7, "Botão de tiro"),
+];
+
+const ACTIONS: [(&str, Button); 20] = [
+    ("Clique esquerdo", [1, 0, 0xF0, 0]),
+    ("Clique direito", [1, 0, 0xF1, 0]),
+    ("Clique da roda", [1, 0, 0xF2, 0]),
+    ("Avançar", [1, 0, 0xF4, 0]),
+    ("Voltar", [1, 0, 0xF3, 0]),
+    ("Clique duplo", [0x0A, 0xF0, 50, 2]),
+    ("Clique triplo", [0x0A, 0xF0, 50, 3]),
+    ("Rolar para cima", [4, 0, 1, 0]),
+    ("Rolar para baixo", [4, 0, 2, 0]),
+    ("Aumentar DPI", [7, 0, 1, 0]),
+    ("Diminuir DPI", [7, 0, 2, 0]),
+    ("Próximo DPI", [7, 0, 3, 0]),
+    ("Tocar/pausar", [3, 0, 0xCD, 0]),
+    ("Próxima faixa", [3, 0, 0xB5, 0]),
+    ("Faixa anterior", [3, 0, 0xB6, 0]),
+    ("Mudo", [3, 0, 0xE2, 0]),
+    ("Aumentar volume", [3, 0, 0xE9, 0]),
+    ("Diminuir volume", [3, 0, 0xEA, 0]),
+    ("Sem função", [0; 4]),
+    SHORTCUT,
+];
+/// Ponto de partida ao escolher uma tecla: Ctrl+C.
+const SHORTCUT: (&str, Button) = ("Tecla ou atalho", [0, 1, 0x06, 0]);
+const MODIFIERS: [(&str, u8); 4] = [("Ctrl", 1), ("Shift", 2), ("Alt", 4), ("Super", 8)];
+
+fn is_shortcut(button: Button) -> bool {
+    button[0] == 0 && button != [0; 4]
+}
+
 impl Mouse {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
         if !self.loaded {
             self.refresh();
         }
-        let Ok((board, message, denied, busy)) = self
-            .state
-            .lock()
-            .map(|s| (s.board.clone(), s.message.clone(), s.denied, s.busy))
-        else {
+        let Ok((board, written, message, denied, busy)) = self.state.lock().map(|mut s| {
+            (
+                s.board.clone(),
+                s.written.take(),
+                s.message.clone(),
+                s.denied,
+                s.busy,
+            )
+        }) else {
             return;
         };
+        self.saved = written.or(self.saved);
         if !busy && board != self.seen {
             self.seen.clone_from(&board);
             self.draft = board.as_ref().map(|board| board.setup);
         }
 
         let mut reload = false;
-        let mut apply = false;
+        let mut change = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -90,11 +137,21 @@ impl Mouse {
                         }
 
                         if let (Some(board), Some(draft)) = (&board, &mut self.draft) {
+                            tabs(ui, &["Luz e taxa", "Botões"], &mut self.tab);
+                            ui.add_space(8.0);
+                            if self.tab == 1 {
+                                if buttons_ui(ui, &mut self.buttons, self.saved, busy) {
+                                    change = Some(Change::Buttons(self.buttons));
+                                }
+                                return;
+                            }
                             hud_card(ui, |ui| {
                                 setup_ui(ui, draft);
                                 ui.add_space(12.0);
                                 let ready = !busy && *draft != board.setup;
-                                apply = primary(ui, ready, "Aplicar no mouse");
+                                if primary(ui, ready, "Aplicar no mouse") {
+                                    change = Some(Change::Setup(*draft));
+                                }
                             });
                             ui.add_space(8.0);
                             hint(
@@ -107,8 +164,8 @@ impl Mouse {
 
         if reload {
             self.refresh();
-        } else if apply {
-            self.spawn(self.draft);
+        } else if change.is_some() {
+            self.spawn(change);
         }
     }
 }
@@ -169,6 +226,83 @@ fn setup_ui(ui: &mut Ui, setup: &mut Setup) {
         });
 }
 
+fn buttons_ui(ui: &mut Ui, buttons: &mut Buttons, saved: Option<Buttons>, busy: bool) -> bool {
+    let mut apply = false;
+    hud_card(ui, |ui| {
+        egui::Grid::new("botões do mouse")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                hint(ui, "Esquerdo");
+                hint(ui, "Clique esquerdo (fixo, para você nunca ficar sem ele)");
+                ui.end_row();
+                for (slot, name) in SLOTS {
+                    hint(ui, name);
+                    ui.horizontal(|ui| button_ui(ui, slot, &mut buttons[slot]));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            apply = primary(ui, !busy && saved != Some(*buttons), "Gravar botões");
+            if ui.add(outlined("Padrão de fábrica")).clicked() {
+                *buttons = FACTORY;
+            }
+        });
+    });
+    ui.add_space(8.0);
+    hint(
+        ui,
+        if saved.is_some() {
+            "Este é o último mapa gravado pelo app: o mouse não informa o que tem."
+        } else {
+            "O mouse não informa as funções que tem, então a lista mostra o padrão de fábrica. Gravar troca todas de uma vez: se você já personalizou algum botão, ajuste aqui antes."
+        },
+    );
+    apply
+}
+
+fn button_ui(ui: &mut Ui, slot: usize, button: &mut Button) {
+    let shortcut = is_shortcut(*button);
+    let name = if shortcut {
+        SHORTCUT.0
+    } else {
+        ACTIONS
+            .iter()
+            .find(|(_, action)| action == button)
+            .map_or("Outra", |(name, _)| name)
+    };
+    egui::ComboBox::from_id_salt(("função", slot))
+        .selected_text(name)
+        .width(180.0)
+        .show_ui(ui, |ui| {
+            for (label, action) in ACTIONS {
+                if ui.selectable_label(label == name, label).clicked() && label != name {
+                    *button = action;
+                }
+            }
+        });
+    if !shortcut || !is_shortcut(*button) {
+        return;
+    }
+    for (label, bit) in MODIFIERS {
+        let mut on = button[1] & bit != 0;
+        if ui.checkbox(&mut on, label).changed() {
+            button[1] ^= bit;
+        }
+    }
+    let keys = usb_keys();
+    let key = keys.iter().find(|(usage, _)| *usage == button[2]);
+    egui::ComboBox::from_id_salt(("tecla", slot))
+        .selected_text(key.map_or("Outra", |(_, name)| name))
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            for (usage, name) in &keys {
+                ui.selectable_value(&mut button[2], *usage, name);
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Board;
@@ -179,7 +313,7 @@ mod tests {
     fn every_effect_renders_without_touching_the_setup() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let mut mouse = Mouse::new(ctx.clone());
+        let mut mouse = Mouse::new(ctx.clone(), None);
         mouse.loaded = true;
         for effect in 0..=12 {
             let setup = Setup {
@@ -198,5 +332,28 @@ mod tests {
             output.textures_delta.clear();
             assert_eq!(mouse.draft, Some(setup));
         }
+
+        // Todas as funções, e um atalho, também desenham sem se alterar.
+        mouse.tab = 1;
+        for (_, action) in ACTIONS {
+            mouse.buttons[5] = action;
+            let before = mouse.buttons;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| mouse.ui(ui));
+            output.textures_delta.clear();
+            assert_eq!(mouse.buttons, before);
+        }
+    }
+
+    #[test]
+    fn factory_buttons_have_names_and_keep_the_left_click() {
+        assert_eq!(FACTORY[0], super::super::LEFT_CLICK);
+        for (slot, name) in SLOTS {
+            assert!(ACTIONS.iter().any(|(_, a)| *a == FACTORY[slot]), "{name}");
+        }
+        assert!(
+            usb_keys()
+                .iter()
+                .any(|(usage, name)| (*usage, name.as_str()) == (0x06, "C"))
+        );
     }
 }

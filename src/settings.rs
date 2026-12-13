@@ -46,6 +46,8 @@ pub struct Settings {
     pub close_action: String,
     /// Aparência do RGB do PC e se ela volta ao abrir o app.
     pub rgb: crate::modules::rgb::Saved,
+    /// Função dos botões gravada no mouse, que não deixa ler de volta.
+    pub mouse_buttons: Option<crate::modules::mouse::Buttons>,
     /// Exibe o módulo GitHub no menu lateral.
     pub show_github: bool,
     /// Exibe o módulo Docker no menu lateral.
@@ -105,6 +107,7 @@ impl Default for Settings {
             system_titlebar: false,
             close_action: "ask".to_string(),
             rgb: Default::default(),
+            mouse_buttons: None,
             show_github: true,
             show_docker: true,
             show_vms: true,
@@ -171,6 +174,7 @@ mod tests {
             system_titlebar: true,
             close_action: "minimize".to_string(),
             rgb: Default::default(),
+            mouse_buttons: Some([[1, 0, 0xF0, 0]; 16]),
             show_github: true,
             show_docker: true,
             show_vms: true,
