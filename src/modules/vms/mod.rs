@@ -51,6 +51,7 @@ pub(crate) struct Lists {
     pub(crate) vms: Vec<Vm>,
     pub(crate) error: Option<String>,
     pub(crate) loaded: bool,
+    pub(crate) asks_password: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -193,7 +194,9 @@ impl Vms {
     }
 
     fn ask_snapshot_create(&mut self, name: &str) {
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = jiff::ZonedDateTime::now()
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
         self.ask_command(
             format!("Criar snapshot de {name}?"),
             format!(
@@ -367,6 +370,24 @@ impl Vms {
     }
 }
 
+/// Consulta pela conexão somente leitura: o libvirt só pede senha para administrar,
+/// e a lista é relida a cada poucos segundos.
+fn look(args: &[&str]) -> anyhow::Result<String> {
+    virsh(&[&["-r"], args].concat())
+}
+
+/// Fora do grupo `libvirt`, cada ação nas VMs pede senha.
+fn asks_password() -> bool {
+    static ASKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKS.get_or_init(|| {
+        proc::run("id", &["-nG"]).is_ok_and(|groups| {
+            !groups
+                .split_whitespace()
+                .any(|g| g == "libvirt" || g == "root")
+        })
+    })
+}
+
 fn virsh(args: &[&str]) -> anyhow::Result<String> {
     // O virsh traduz os estados ("desligado"), e o código compara em inglês.
     let out = std::process::Command::new("virsh")
@@ -413,7 +434,7 @@ fn read_list() -> Lists {
             ..Lists::default()
         };
     }
-    let names = match virsh(&["list", "--all", "--name"]) {
+    let names = match look(&["list", "--all", "--name"]) {
         Ok(raw) => raw,
         Err(err) => {
             return Lists {
@@ -429,7 +450,7 @@ fn read_list() -> Lists {
         .filter(|n| !n.is_empty())
         .map(|name| Vm {
             name: name.to_string(),
-            state: virsh(&["domstate", name])
+            state: look(&["domstate", name])
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|_| "desconhecido".to_string()),
         })
@@ -438,20 +459,21 @@ fn read_list() -> Lists {
         vms,
         error: None,
         loaded: true,
+        asks_password: asks_password(),
     }
 }
 
 fn read_detail(name: &str) -> Detail {
-    let info = virsh(&["dominfo", name])
+    let info = look(&["dominfo", name])
         .map(|raw| parse_pairs(&raw))
         .unwrap_or_default();
-    let disks = virsh(&["domblklist", name, "--details"])
+    let disks = look(&["domblklist", name, "--details"])
         .map(|raw| parse_disks(&raw))
         .unwrap_or_default();
-    let addresses = virsh(&["domifaddr", name])
+    let addresses = look(&["domifaddr", name])
         .map(|raw| parse_addresses(&raw))
         .unwrap_or_default();
-    let snapshots = virsh(&["snapshot-list", name, "--name"])
+    let snapshots = look(&["snapshot-list", name, "--name"])
         .map(|raw| {
             raw.lines()
                 .map(str::trim)
@@ -507,15 +529,15 @@ fn parse_addresses(raw: &str) -> Vec<String> {
 
 /// Backup a frio: XML + cópia de cada disco. Exige a VM desligada.
 fn backup(name: &str, root: &Path) -> anyhow::Result<PathBuf> {
-    let state = virsh(&["domstate", name])?;
+    let state = look(&["domstate", name])?;
     if state.trim() != "shut off" {
         anyhow::bail!("desligue a VM antes do backup");
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M");
     let dir = root.join(format!("{name}-{stamp}"));
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join(format!("{name}.xml")), virsh(&["dumpxml", name])?)?;
-    let disks = parse_disks(&virsh(&["domblklist", name, "--details"])?);
+    std::fs::write(dir.join(format!("{name}.xml")), look(&["dumpxml", name])?)?;
+    let disks = parse_disks(&look(&["domblklist", name, "--details"])?);
     for (target, source) in disks {
         let file = Path::new(&source)
             .file_name()

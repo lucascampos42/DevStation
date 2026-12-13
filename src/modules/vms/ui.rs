@@ -6,7 +6,9 @@ use egui::{Align, Color32, Frame, Layout, Margin, Response, RichText, Sense, Ui,
 use super::{Action, Pending, Vm, Vms};
 use crate::theme;
 use crate::ui::modals::confirm;
-use crate::ui::widgets::{pill, section_title};
+use crate::ui::widgets::{hint, pill, section_title};
+
+const GROUP: &str = "sudo usermod -aG libvirt $USER";
 
 impl Vms {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
@@ -53,6 +55,17 @@ impl Vms {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if lists.asks_password {
+                            hint(
+                                ui,
+                                "Ligar, desligar e outras ações pedem senha porque seu usuário não está no grupo libvirt. Para não pedir mais, rode este comando e reinicie o computador:",
+                            );
+                            ui.label(RichText::new(GROUP).font(theme::mono(11.0)));
+                            if ui.button("Copiar comando").clicked() {
+                                ui.ctx().copy_text(GROUP.to_string());
+                            }
+                            ui.add_space(12.0);
+                        }
                         if !lists.loaded {
                             faint(ui, "carregando…");
                         } else if lists.vms.is_empty() {
