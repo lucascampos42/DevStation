@@ -394,6 +394,10 @@ impl eframe::App for App {
         self.watch_alerts();
         self.watch_update();
         self.rgb.restore();
+        if self.module == Module::Mouse && !self.shows(Module::Mouse) {
+            self.mouse.forget();
+            self.module = Module::Monitor;
+        }
     }
 
     fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
@@ -402,12 +406,13 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// O módulo aparece no menu? Docker, GitHub e VMs podem ser desligados.
+    /// O módulo aparece no menu? Docker, GitHub e VMs podem ser desligados; Mouse só com um compatível ligado.
     pub(crate) fn shows(&self, module: Module) -> bool {
         match module {
             Module::GitHub => self.show_github,
             Module::Docker => self.show_docker,
             Module::Vms => self.show_vms,
+            Module::Mouse => self.mouse.is_present(),
             _ => true,
         }
     }
@@ -831,6 +836,10 @@ mod tests {
                 }
             }
         }
+
+        // Sem mouse compatível ligado, o módulo não aparece.
+        assert!(!app.shows(Module::Mouse));
+        assert!(app.shows(Module::Keyboard));
 
         // Abas do Sistema além da primeira, como a de GPU.
         app.module = Module::System;

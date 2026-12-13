@@ -156,16 +156,12 @@ impl Mouse {
                         }
 
                         if let (Some(board), Some(draft)) = (&board, &mut self.draft) {
-                            tabs(ui, &["Luz e taxa", "Botões"], &mut self.tab);
-                            ui.add_space(8.0);
-                            if self.tab == 1 {
-                                if !board.mapped {
-                                    hint(
-                                        ui,
-                                        "O app ainda não conhece a posição dos botões deste modelo, e gravar poderia apagar funções que o mouse não deixa ler de volta.",
-                                    );
-                                    return;
-                                }
+                            // Nos outros modelos não se sabe a posição dos botões.
+                            if board.mapped {
+                                tabs(ui, &["Luz e taxa", "Botões"], &mut self.tab);
+                                ui.add_space(8.0);
+                            }
+                            if board.mapped && self.tab == 1 {
                                 if probe_ui(ui, probing, busy, self.pressed) {
                                     self.pressed = None;
                                     change = Some(Change::Probe);

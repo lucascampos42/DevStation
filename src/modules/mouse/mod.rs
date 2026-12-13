@@ -5,6 +5,7 @@
 //! tem ponto de entrada e por isso o Linux não cria um hidraw para ela: o acesso
 //! é por USB direto. Nada aqui mexe na tabela de DPI.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -316,6 +317,21 @@ impl Link {
     }
 }
 
+/// Acompanha o cabo até o `Mouse` sumir. Só lista os aparelhos, sem abrir nenhum.
+fn watch(present: &Arc<AtomicBool>, ctx: egui::Context) {
+    let present = Arc::downgrade(present);
+    std::thread::spawn(move || {
+        while let Some(flag) = present.upgrade() {
+            let now = matches!(find(), Ok(Some(info)) if info.device_version() >> 8 == 3);
+            if flag.swap(now, Ordering::Relaxed) != now {
+                ctx.request_repaint();
+            }
+            drop(flag);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
 /// `None` quando não há mouse compatível ligado.
 fn find() -> anyhow::Result<Option<nusb::DeviceInfo>> {
     Ok(nusb::list_devices()
@@ -424,6 +440,8 @@ struct State {
 
 pub(crate) struct Mouse {
     state: Arc<Mutex<State>>,
+    /// Há um mouse compatível no cabo agora; sem ele o módulo some do menu.
+    present: Arc<AtomicBool>,
     loaded: bool,
     /// Última leitura que a tela recebeu; quando muda, o rascunho recomeça dela.
     seen: Option<Board>,
@@ -439,8 +457,14 @@ pub(crate) struct Mouse {
 
 impl Mouse {
     pub(crate) fn new(ctx: egui::Context, saved: Option<Buttons>) -> Self {
+        let present = Arc::new(AtomicBool::new(false));
+        // Nos testes não: o resultado dependeria do que está ligado no PC.
+        if cfg!(target_os = "linux") && !cfg!(test) {
+            watch(&present, ctx.clone());
+        }
         Self {
             state: Arc::default(),
+            present,
             loaded: false,
             seen: None,
             draft: None,
@@ -450,6 +474,15 @@ impl Mouse {
             pressed: None,
             ctx,
         }
+    }
+
+    pub(crate) fn is_present(&self) -> bool {
+        self.present.load(Ordering::Relaxed)
+    }
+
+    /// Sem o mouse, a próxima visita à tela lê tudo de novo.
+    pub(crate) fn forget(&mut self) {
+        self.loaded = false;
     }
 
     pub(crate) fn refresh(&mut self) {
