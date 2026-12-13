@@ -40,6 +40,10 @@ const SLOTS: [(usize, &str); 7] = [
     (7, "Botão de tiro"),
 ];
 
+/// shortcut: gravação travada porque o mapa de fábrica só conhece dois botões
+/// laterais e apagaria os outros; liberar quando o mapa do aparelho for conhecido.
+const CAN_WRITE: bool = false;
+
 const ACTIONS: [(&str, Button); 20] = [
     ("Clique esquerdo", [1, 0, 0xF0, 0]),
     ("Clique direito", [1, 0, 0xF1, 0]),
@@ -244,7 +248,11 @@ fn buttons_ui(ui: &mut Ui, buttons: &mut Buttons, saved: Option<Buttons>, busy: 
             });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            apply = primary(ui, !busy && saved != Some(*buttons), "Gravar botões");
+            apply = primary(
+                ui,
+                CAN_WRITE && !busy && saved != Some(*buttons),
+                "Gravar botões",
+            );
             if ui.add(outlined("Padrão de fábrica")).clicked() {
                 *buttons = FACTORY;
             }
@@ -253,7 +261,9 @@ fn buttons_ui(ui: &mut Ui, buttons: &mut Buttons, saved: Option<Buttons>, busy: 
     ui.add_space(8.0);
     hint(
         ui,
-        if saved.is_some() {
+        if !CAN_WRITE {
+            "Gravação desativada por enquanto: falta mapear os outros botões laterais deste mouse, que perderiam a função."
+        } else if saved.is_some() {
             "Este é o último mapa gravado pelo app: o mouse não informa o que tem."
         } else {
             "O mouse não informa as funções que tem, então a lista mostra o padrão de fábrica. Gravar troca todas de uma vez: se você já personalizou algum botão, ajuste aqui antes."
