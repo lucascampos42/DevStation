@@ -38,6 +38,7 @@ impl Monitor {
             }
         }
 
+        backdrop(ui.painter(), ui.max_rect());
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -138,29 +139,81 @@ impl Monitor {
     }
 }
 
+/// Malha fina de pontos atrás dos cartões.
+fn backdrop(painter: &egui::Painter, rect: egui::Rect) {
+    const STEP: f32 = 22.0;
+    let color = theme::accent().gamma_multiply(0.16);
+    let mut mesh = egui::Mesh::default();
+    let mut y = rect.top() + STEP / 2.0;
+    while y < rect.bottom() {
+        let mut x = rect.left() + STEP / 2.0;
+        while x < rect.right() {
+            let dot = egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(1.4));
+            mesh.add_colored_rect(dot, color);
+            x += STEP;
+        }
+        y += STEP;
+    }
+    painter.add(mesh);
+}
+
+/// Fundo do cartão: brilho por fora, luz da cor de destaque descendo do topo e
+/// um traço aceso na borda de cima.
+fn card_backdrop(painter: &egui::Painter, rect: egui::Rect) -> Vec<egui::Shape> {
+    const REACH: f32 = 90.0;
+    let accent = theme::accent();
+    let halo = egui::Shadow {
+        offset: [0, 0],
+        blur: 18,
+        spread: 0,
+        color: accent.gamma_multiply(0.16),
+    };
+    // Começa do zero abaixo do raio: a malha não tem canto arredondado.
+    let top = rect.top() + 10.0;
+    let mut wash = egui::Mesh::default();
+    for (y, strength) in [(top, 0.0), (top + 26.0, 0.08), (top + REACH, 0.0)] {
+        let color = accent.gamma_multiply(strength);
+        wash.colored_vertex(egui::pos2(rect.left() + 1.0, y), color);
+        wash.colored_vertex(egui::pos2(rect.right() - 1.0, y), color);
+    }
+    for i in [0, 2] {
+        wash.add_triangle(i, i + 1, i + 2);
+        wash.add_triangle(i + 1, i + 2, i + 3);
+    }
+    let lit = (rect.left() + 26.0)..=(rect.left() + 26.0 + rect.width() * 0.22);
+    vec![
+        halo.as_shape(rect, 10).into(),
+        egui::Shape::rect_filled(rect, 10.0, theme::raised()),
+        egui::Shape::mesh(wash),
+        egui::epaint::RectShape::stroke(
+            rect,
+            10.0,
+            Stroke::new(1.0, accent.gamma_multiply(0.22)),
+            egui::StrokeKind::Inside,
+        )
+        .into(),
+        egui::Shape::hline(
+            lit,
+            painter.round_to_pixel_center(rect.top()),
+            Stroke::new(2.0, accent),
+        ),
+    ]
+}
+
 fn card(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         Layout::top_down(Align::Min),
         |ui| {
-            let frame_resp = Frame::new()
-                .fill(theme::raised())
-                .stroke(Stroke::NONE)
-                .corner_radius(10)
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_width((width - 32.0).max(40.0));
-                    ui.set_height((height - 34.0).max(20.0));
-                    body(ui);
-                });
+            let behind = ui.painter().add(egui::Shape::Noop);
+            let frame_resp = Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                ui.set_width((width - 32.0).max(40.0));
+                ui.set_height((height - 34.0).max(20.0));
+                body(ui);
+            });
             let rect = frame_resp.response.rect;
-            crate::ui::widgets::glow(
-                ui.painter(),
-                rect,
-                10,
-                14,
-                theme::accent().gamma_multiply(0.14),
-            );
+            let backdrop = card_backdrop(ui.painter(), rect);
+            ui.painter().set(behind, egui::Shape::Vec(backdrop));
             crate::ui::widgets::brackets(ui.painter(), rect, 10.0);
         },
     );
@@ -690,42 +743,125 @@ fn value_color(fraction: f32) -> Color32 {
     }
 }
 
+/// Barra de segmentos: os acesos vão clareando até a ponta.
 fn bar(ui: &mut Ui, fraction: f32) {
+    const STEP: f32 = 6.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, theme::hover());
-    ui.painter().rect_stroke(
-        rect,
-        3.0,
-        Stroke::new(1.0, theme::hairline().gamma_multiply(0.5)),
-        egui::StrokeKind::Inside,
-    );
     let fraction = fraction.clamp(0.0, 1.0);
-    let filled = rect.width() * fraction;
-    if filled > 0.5 {
-        let color = if fraction >= 0.9 {
-            theme::danger()
+    let count = (rect.width() / STEP).floor().max(1.0) as usize;
+    let on = lit_segments(fraction, count);
+    let color = load_color(fraction);
+    let mut mesh = egui::Mesh::default();
+    for i in 0..count {
+        let min = egui::pos2(rect.left() + i as f32 * STEP, rect.top());
+        let segment = egui::Rect::from_min_size(min, egui::vec2(STEP - 2.0, rect.height()));
+        let fill = if i < on {
+            color.gamma_multiply(0.45 + 0.55 * (i + 1) as f32 / on as f32)
         } else {
-            theme::accent()
+            theme::hover()
         };
-        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(filled, rect.height()));
-        let mut mesh = egui::Mesh::default();
-        let left_color = color.gamma_multiply(0.62);
-        mesh.colored_vertex(fill.left_top(), left_color);
-        mesh.colored_vertex(fill.right_top(), color);
-        mesh.colored_vertex(fill.right_bottom(), color);
-        mesh.colored_vertex(fill.left_bottom(), left_color);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().with_clip_rect(fill).add(mesh);
-        if filled > 4.0 {
-            let tip = egui::Rect::from_min_size(
-                egui::pos2(fill.right() - 2.5, fill.top()),
-                egui::vec2(2.5, fill.height()),
-            );
-            ui.painter()
-                .rect_filled(tip, 1.5, theme::top_highlight().gamma_multiply(0.9));
+        mesh.add_colored_rect(segment, fill);
+    }
+    ui.painter().add(mesh);
+}
+
+/// Segmentos acesos: qualquer uso acima de zero acende ao menos um.
+fn lit_segments(fraction: f32, count: usize) -> usize {
+    ((fraction.clamp(0.0, 1.0) * count as f32).ceil() as usize).min(count)
+}
+
+fn load_color(fraction: f32) -> Color32 {
+    if fraction >= 0.9 {
+        theme::danger()
+    } else {
+        theme::accent()
+    }
+}
+
+/// Medidor circular de 270° com o valor no centro. `None`: sem leitura.
+fn gauge(ui: &mut Ui, size: f32, percent: Option<f32>) {
+    const START: f32 = 135.0;
+    const SWEEP: f32 = 270.0;
+    const TICKS: usize = 36;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center();
+    let at = |degrees: f32, radius: f32| center + egui::Vec2::angled(degrees.to_radians()) * radius;
+    let outer = size / 2.0 - 2.0;
+    let fraction = percent.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+    let color = load_color(fraction);
+    let on = lit_segments(fraction, TICKS);
+    for i in 0..TICKS {
+        let degrees = START + SWEEP * (i as f32 + 0.5) / TICKS as f32;
+        let line = [at(degrees, outer - size * 0.09), at(degrees, outer)];
+        if i < on {
+            painter.line_segment(line, Stroke::new(5.0, color.gamma_multiply(0.16)));
+            let strength = 0.45 + 0.55 * (i + 1) as f32 / on as f32;
+            painter.line_segment(line, Stroke::new(2.2, color.gamma_multiply(strength)));
+        } else {
+            painter.line_segment(line, Stroke::new(2.2, theme::hover()));
         }
     }
+    let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
+        (0..=40)
+            .map(|i| at(from + (to - from) * i as f32 / 40.0, outer - size * 0.15))
+            .collect()
+    };
+    painter.line(
+        arc(START, START + SWEEP),
+        Stroke::new(1.0, theme::hairline()),
+    );
+    if fraction > 0.0 {
+        painter.line(
+            arc(START, START + SWEEP * fraction),
+            Stroke::new(1.6, color),
+        );
+    }
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        percent.map_or_else(|| "N/A".to_string(), |value| format!("{value:.0}%")),
+        theme::display(size * 0.23),
+        percent.map_or(theme::faint(), value_color),
+    );
+}
+
+/// Lado do medidor: encolhe na janela estreita para as leituras caberem.
+fn gauge_size(ui: &Ui, wanted: f32) -> f32 {
+    wanted.min(ui.available_width() * 0.4)
+}
+
+/// Linha "RÓTULO ……… valor" ao lado do medidor.
+fn readout(ui: &mut Ui, label: &str, value: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.set_height(16.0);
+        ui.label(header(label));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(Label::new(mono(value.to_string(), color)).truncate());
+        });
+    });
+}
+
+/// Medidor à esquerda e leituras à direita, centradas na altura dele.
+fn gauge_row(
+    ui: &mut Ui,
+    wanted: f32,
+    percent: Option<f32>,
+    rows: usize,
+    readouts: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal_top(|ui| {
+        let size = gauge_size(ui, wanted);
+        gauge(ui, size, percent);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().interact_size.y = 16.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let used = rows as f32 * 20.0 - 4.0;
+            ui.add_space(((size - used) / 2.0).max(0.0));
+            readouts(ui);
+        });
+    });
 }
 
 fn spark_points(rect: egui::Rect, data: &VecDeque<f32>, max: f32) -> Vec<egui::Pos2> {
@@ -952,65 +1088,45 @@ fn cpu_card(
     show_cores: &mut bool,
 ) {
     card(ui, width, height, |ui| {
-        let cores_label = (snap.seq > 0).then(|| format!("{} núcleos", snap.cores.len()));
-        head_icon(ui, Some(CardIcon::Cpu), "CPU", cores_label.as_deref());
         if snap.seq == 0 {
-            big(ui, "—", theme::faint());
+            head_icon(ui, Some(CardIcon::Cpu), "CPU", None);
+            gauge(ui, 92.0, None);
             small(ui, "aguardando amostra…");
             return;
         }
         ui.horizontal(|ui| {
-            big(ui, &format!("{:.0}%", snap.cpu), value_color(snap.cpu));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), Sense::hover());
+            draw_card_icon(ui.painter(), rect.center(), CardIcon::Cpu, theme::accent());
+            ui.label(
+                RichText::new("CPU")
+                    .font(theme::ui(11.0))
+                    .color(theme::faint()),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(temp) = cpu_temp(&snap.temps) {
-                    ui.label(
-                        RichText::new(format!("{temp:.0} °C"))
-                            .font(theme::mono(12.0))
-                            .color(temp_color(temp)),
-                    );
-                    ui.add_space(6.0);
+                if pill(ui, &format!("{} núcleos", snap.cores.len())).clicked() {
+                    *show_cores = true;
                 }
-                small(
-                    ui,
-                    &match snap.cpu_watts {
-                        Some(w) => format!(
-                            "{w:.0} W · {} · load {:.2}",
-                            average_ghz(&snap.cores),
-                            snap.load.0
-                        ),
-                        None => format!("{} · load {:.2}", average_ghz(&snap.cores), snap.load.0),
-                    },
-                );
             });
         });
         ui.add_space(6.0);
-        sparkline(ui, hist, theme::accent(), 34.0);
-        ui.add_space(8.0);
-        core_bars(ui, &snap.cores, 30.0);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Ver núcleos")
-                            .font(theme::ui(11.5))
-                            .color(theme::accent()),
-                    )
-                    .fill(theme::lit(ui, theme::accent_soft()))
-                    .stroke(Stroke::NONE)
-                    .corner_radius(7)
-                    .small(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                *show_cores = true;
+        let temp = cpu_temp(&snap.temps);
+        let rows = 3 + usize::from(temp.is_some()) + usize::from(snap.cpu_watts.is_some());
+        gauge_row(ui, 104.0, Some(snap.cpu), rows, |ui| {
+            if let Some(temp) = temp {
+                readout(ui, "TEMP", &format!("{temp:.0} °C"), temp_color(temp));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let peak = hist.iter().copied().fold(0.0_f32, f32::max);
-                small(ui, &format!("pico {}%", peak.round() as u32));
-            });
+            if let Some(watts) = snap.cpu_watts {
+                readout(ui, "POTÊNCIA", &format!("{watts:.0} W"), theme::text());
+            }
+            readout(ui, "CLOCK", &average_ghz(&snap.cores), theme::text());
+            readout(ui, "LOAD", &format!("{:.2}", snap.load.0), theme::text());
+            let peak = hist.iter().copied().fold(0.0_f32, f32::max);
+            readout(ui, "PICO", &format!("{peak:.0}%"), theme::text());
         });
+        ui.add_space(4.0);
+        sparkline(ui, hist, theme::accent(), 34.0);
+        ui.add_space(6.0);
+        core_bars(ui, &snap.cores, 28.0);
     });
 }
 
@@ -1018,41 +1134,30 @@ fn mem_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, hist: &VecDeq
     let used_pct = pct(snap.mem_used, snap.mem_total);
     let swap_pct = pct(snap.swap_used, snap.swap_total);
     card(ui, width, height, |ui| {
-        let mem_badge = (snap.seq > 0).then(|| {
-            format!(
-                "{} / {}",
-                fmt_bytes(snap.mem_used),
-                fmt_bytes(snap.mem_total)
-            )
-        });
+        let mem_badge = (snap.seq > 0).then(|| fmt_bytes(snap.mem_total));
         head_icon(ui, Some(CardIcon::Mem), "Memória", mem_badge.as_deref());
         if snap.seq == 0 {
-            big(ui, "—", theme::faint());
+            gauge(ui, 92.0, None);
             small(ui, "aguardando amostra…");
             return;
         }
-        big(ui, &format!("{used_pct:.0}%"), value_color(used_pct));
-        small(ui, "em uso");
-        ui.add_space(8.0);
-        bar(ui, used_pct / 100.0);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            small(ui, "swap");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                small(
-                    ui,
-                    &format!(
-                        "{} / {}",
-                        fmt_bytes(snap.swap_used),
-                        fmt_bytes(snap.swap_total)
-                    ),
-                );
-            });
+        gauge_row(ui, 104.0, Some(used_pct), 3, |ui| {
+            let free = snap.mem_total.saturating_sub(snap.mem_used);
+            readout(ui, "EM USO", &fmt_bytes(snap.mem_used), theme::text());
+            readout(ui, "LIVRE", &fmt_bytes(free), theme::text());
+            let peak = hist.iter().copied().fold(0.0_f32, f32::max);
+            readout(ui, "PICO", &format!("{peak:.0}%"), theme::text());
         });
-        ui.add_space(6.0);
+        ui.spacing_mut().interact_size.y = 16.0;
+        let swap = format!(
+            "{} / {}",
+            fmt_bytes(snap.swap_used),
+            fmt_bytes(snap.swap_total)
+        );
+        readout(ui, "SWAP", &swap, theme::dim());
         bar(ui, swap_pct / 100.0);
-        ui.add_space(10.0);
-        sparkline(ui, hist, theme::accent(), 28.0);
+        ui.add_space(6.0);
+        sparkline(ui, hist, theme::accent(), 34.0);
     });
 }
 
@@ -1108,43 +1213,23 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
         });
         ui.add_space(6.0);
         let gpu = &snap.gpus[index];
-        ui.horizontal(|ui| {
-            match gpu.usage {
-                Some(usage) => big(ui, &format!("{usage:.0}%"), value_color(usage)),
-                None => big(ui, "N/A", theme::faint()),
+        let rows = [gpu.temp, gpu.hotspot, gpu.watts].iter().flatten().count();
+        gauge_row(ui, 104.0, gpu.usage, rows, |ui| {
+            if let Some(temp) = gpu.temp {
+                readout(ui, "TEMP", &format!("{temp:.0} °C"), temp_color(temp));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(hotspot) = gpu.hotspot {
-                    ui.label(
-                        RichText::new(format!("hotspot {hotspot:.0} °C"))
-                            .font(theme::mono(11.0))
-                            .color(temp_color(hotspot)),
-                    );
-                }
-                if let Some(watts) = gpu.watts {
-                    ui.label(
-                        RichText::new(format!("{watts:.0} W"))
-                            .font(theme::mono(12.0))
-                            .color(theme::dim()),
-                    );
-                    ui.add_space(6.0);
-                }
-                if let Some(temp) = gpu.temp {
-                    if gpu.hotspot.is_some() {
-                        ui.add_space(6.0);
-                    }
-                    ui.label(
-                        RichText::new(format!("{temp:.0} °C"))
-                            .font(theme::mono(12.0))
-                            .color(temp_color(temp)),
-                    );
-                }
-            });
+            if let Some(hotspot) = gpu.hotspot {
+                readout(
+                    ui,
+                    "HOTSPOT",
+                    &format!("{hotspot:.0} °C"),
+                    temp_color(hotspot),
+                );
+            }
+            if let Some(watts) = gpu.watts {
+                readout(ui, "POTÊNCIA", &format!("{watts:.0} W"), theme::text());
+            }
         });
-        if let Some(usage) = gpu.usage {
-            ui.add_space(4.0);
-            bar(ui, usage / 100.0);
-        }
         ui.add(
             Label::new(
                 RichText::new(&gpu.name)
@@ -1153,7 +1238,7 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
             )
             .truncate(),
         );
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         match (gpu.used_memory, gpu.total_memory) {
             (Some(used), Some(total)) => {
                 let used_pct = pct(used, total);
@@ -1179,53 +1264,32 @@ fn gpu_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, selected: &mu
 
 /// Uma placa em metade do card: uso em tamanho médio, o resto nas fontes de sempre.
 fn gpu_compact(ui: &mut Ui, gpu: &super::GpuInfo) {
-    ui.horizontal(|ui| {
-        match gpu.usage {
-            Some(usage) => mid(ui, &format!("{usage:.0}%"), value_color(usage)),
-            None => mid(ui, "N/A", theme::faint()),
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Sem hotspot aqui: com duas placas a linha não cabe; o card de uma mostra.
-            if let Some(watts) = gpu.watts {
-                ui.label(
-                    RichText::new(format!("{watts:.0} W"))
-                        .font(theme::mono(12.0))
-                        .color(theme::dim()),
-                );
-            }
-            if let Some(temp) = gpu.temp {
-                ui.label(
-                    RichText::new(format!("{temp:.0} °C"))
-                        .font(theme::mono(12.0))
-                        .color(temp_color(temp)),
-                );
-            }
-            ui.add(
-                Label::new(
-                    RichText::new(&gpu.name)
-                        .font(theme::mono(11.0))
-                        .color(theme::faint()),
-                )
-                .truncate(),
-            );
-        });
-    });
-    if let Some(usage) = gpu.usage {
-        bar(ui, usage / 100.0);
-    }
-    match (gpu.used_memory, gpu.total_memory) {
-        (Some(used), Some(total)) => {
-            let used_pct = pct(used, total);
-            ui.horizontal(|ui| {
-                small(ui, &format!("VRAM {used_pct:.0}%"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    small(ui, &format!("{} / {}", fmt_bytes(used), fmt_bytes(total)));
-                });
+    gauge_row(ui, 82.0, gpu.usage, 4, |ui| {
+        ui.add(Label::new(mono(gpu.name.clone(), theme::dim())).truncate());
+        let mut line: Vec<String> = Vec::new();
+        line.extend(gpu.temp.map(|temp| format!("{temp:.0} °C")));
+        line.extend(gpu.watts.map(|watts| format!("{watts:.0} W")));
+        let color = gpu
+            .temp
+            .map_or(theme::text(), |temp| match temp_color(temp) {
+                calm if calm == theme::dim() => theme::text(),
+                alert => alert,
             });
-            bar(ui, used_pct / 100.0);
+        ui.add(Label::new(mono(line.join(" · "), color)).truncate());
+        match (gpu.used_memory, gpu.total_memory) {
+            (Some(used), Some(total)) => {
+                ui.add(
+                    Label::new(mono(
+                        format!("VRAM {} / {}", fmt_bytes(used), fmt_bytes(total)),
+                        theme::faint(),
+                    ))
+                    .truncate(),
+                );
+                bar(ui, pct(used, total) / 100.0);
+            }
+            _ => small(ui, "VRAM indisponível"),
         }
-        _ => small(ui, "VRAM indisponível"),
-    }
+    });
 }
 
 fn nav(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
@@ -1624,20 +1688,23 @@ fn disks_card(ui: &mut Ui, width: f32, height: f32, snap: &Snapshot, open: &mut 
                 disk.name.clone()
             };
             ui.horizontal(|ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(label)
-                            .font(theme::ui(12.5))
-                            .color(theme::text()),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(format!("/dev/{}\nMontagens: {mounts}", disk.name));
+                // O tamanho primeiro: na janela estreita, quem corta é o nome.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     small(
                         ui,
                         &format!("{} / {}", fmt_bytes(disk.used), fmt_bytes(disk.total)),
                     );
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(label)
+                                    .font(theme::ui(12.5))
+                                    .color(theme::text()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(format!("/dev/{}\nMontagens: {mounts}", disk.name));
+                    });
                 });
             });
             bar(ui, pct(disk.used, disk.total) / 100.0);
@@ -2028,6 +2095,14 @@ mod tests {
         snap.ports.clear();
         monitor.forget_dead_target(&snap);
         assert_eq!(monitor.force_kill, None);
+    }
+
+    #[test]
+    fn segments_light_up_with_the_load() {
+        assert_eq!(lit_segments(0.0, 36), 0);
+        assert_eq!(lit_segments(0.001, 36), 1);
+        assert_eq!(lit_segments(0.5, 36), 18);
+        assert_eq!(lit_segments(7.0, 36), 36);
     }
 
     #[test]

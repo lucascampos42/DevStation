@@ -6,7 +6,7 @@ use egui::{Align, Color32, Frame, Layout, Margin, Response, RichText, Sense, Ui,
 use super::{Action, Pending, Vm, Vms};
 use crate::theme;
 use crate::ui::modals::confirm;
-use crate::ui::widgets::{hint, pill, section_title};
+use crate::ui::widgets::{hint, pill, primary, section_title};
 
 const GROUP: &str = "sudo usermod -aG libvirt $USER";
 
@@ -55,6 +55,10 @@ impl Vms {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if primary(ui, self.form.is_none(), "Nova VM") {
+                            self.form = Some(super::create::Form::new());
+                        }
+                        ui.add_space(12.0);
                         if lists.asks_password {
                             hint(
                                 ui,
@@ -69,7 +73,7 @@ impl Vms {
                         if !lists.loaded {
                             faint(ui, "carregando…");
                         } else if lists.vms.is_empty() {
-                            faint(ui, "Nenhuma VM. Crie uma no virt-manager.");
+                            faint(ui, "Nenhuma VM ainda.");
                         }
                         for vm in &lists.vms {
                             let selected = self.selected.as_deref() == Some(vm.name.as_str());
@@ -81,6 +85,10 @@ impl Vms {
                     });
             });
         if let Some(name) = pick {
+            // Criando, o formulário fica: é ele que mostra o resultado.
+            if self.form.as_ref().is_some_and(|form| !form.working()) {
+                self.form = None;
+            }
             self.select(&name);
         }
 
@@ -91,6 +99,10 @@ impl Vms {
                     .inner_margin(Margin::symmetric(28, 18)),
             )
             .show(ui, |ui| {
+                if self.form.is_some() {
+                    self.create_ui(ui);
+                    return;
+                }
                 let Some(vm) = self
                     .selected
                     .as_ref()
@@ -156,7 +168,7 @@ impl Vms {
                     self.ask(&vm.name, Action::Destroy);
                 }
                 if button(ui, "Abrir tela", false).clicked() {
-                    self.open_console(&vm.name);
+                    self.say(Some(super::open_console(&vm.name)));
                 }
             } else {
                 if button(ui, "Ligar", false).clicked() {
@@ -337,7 +349,7 @@ fn missing(ui: &mut Ui, error: &str) {
         ui.add_space(14.0);
         ui.label(
             RichText::new(
-                "sudo pacman -S libvirt virt-manager dnsmasq\n\
+                "sudo pacman -S libvirt virt-manager virt-install qemu-desktop dnsmasq\n\
                  sudo systemctl enable --now libvirtd\n\
                  sudo usermod -aG libvirt $USER   # e entre de novo na sessão",
             )

@@ -11,6 +11,7 @@ use eframe::egui;
 use crate::proc;
 use crate::ui::modals::ConfirmRequest;
 
+mod create;
 mod ui;
 
 const URI: &str = "qemu:///system";
@@ -98,6 +99,8 @@ pub(crate) struct Vms {
     pub(crate) backup_dir: String,
     confirm: Option<ConfirmRequest>,
     pending: Option<Pending>,
+    /// Formulário de nova VM, quando aberto.
+    form: Option<create::Form>,
     /// Ligado enquanto o módulo está à vista.
     active: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -116,6 +119,7 @@ impl Vms {
             backup_dir: "~/VMs/backup".to_string(),
             confirm: None,
             pending: None,
+            form: None,
             active,
             ctx,
         }
@@ -347,26 +351,26 @@ impl Vms {
             ctx.request_repaint();
         });
     }
+}
 
-    fn open_console(&self, name: &str) {
-        let viewer = std::process::Command::new("virt-viewer")
-            .args(["--connect", URI, "--wait", name])
-            .spawn();
-        let result = match viewer {
-            Ok(child) => {
+/// Abre a tela da VM e devolve o aviso para mostrar.
+fn open_console(name: &str) -> String {
+    let viewer = std::process::Command::new("virt-viewer")
+        .args(["--connect", URI, "--wait", name])
+        .spawn();
+    match viewer {
+        Ok(child) => {
+            proc::reap(child);
+            "Abrindo a tela no virt-viewer".to_string()
+        }
+        Err(_) => std::process::Command::new("virt-manager")
+            .args(["--connect", URI, "--show-domain-console", name])
+            .spawn()
+            .map(|child| {
                 proc::reap(child);
-                Ok("Abrindo a tela no virt-viewer".to_string())
-            }
-            Err(_) => std::process::Command::new("virt-manager")
-                .args(["--connect", URI, "--show-domain-console", name])
-                .spawn()
-                .map(|child| {
-                    proc::reap(child);
-                    "Abrindo a tela no virt-manager".to_string()
-                })
-                .map_err(|_| "Instale virt-viewer ou virt-manager para ver a tela".to_string()),
-        };
-        self.say(Some(result.unwrap_or_else(|e| e)));
+                "Abrindo a tela no virt-manager".to_string()
+            })
+            .unwrap_or_else(|_| "Instale virt-viewer ou virt-manager para ver a tela".to_string()),
     }
 }
 
