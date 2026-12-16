@@ -23,6 +23,7 @@ pub(crate) enum Module {
     GitHub,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Vms,
+    Services,
     Keyboard,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Mouse,
@@ -46,6 +47,7 @@ impl Module {
         Module::Docker,
         Module::History,
         Module::Vms,
+        Module::Services,
     ];
     #[cfg(not(target_os = "linux"))]
     pub(crate) const ALL: &[Module] = &[
@@ -63,6 +65,7 @@ impl Module {
             Module::Monitor => "Monitor do sistema",
             Module::Docker => "Docker",
             Module::Vms => "Máquinas virtuais",
+            Module::Services => "Serviços",
             Module::System => "Sistema",
             Module::Keyboard => "Teclado",
             Module::Mouse => "Mouse",
@@ -79,6 +82,7 @@ impl Module {
             Module::Monitor => "CPU, memória, GPU, discos e rede",
             Module::Docker => "Containers, imagens, volumes e logs",
             Module::Vms => "QEMU/KVM via libvirt: ligar, desligar e backup",
+            Module::Services => "Playit.gg e Palworld Server (systemd --user)",
             Module::System => "Atualizações, pacotes, ferramentas e GPU",
             Module::Keyboard => "Atuação, função e cor das teclas",
             Module::Mouse => "Iluminação, taxa de atualização e botões",
@@ -95,6 +99,7 @@ impl Module {
             Module::Monitor => "monitor",
             Module::Docker => "docker",
             Module::Vms => "vms",
+            Module::Services => "services",
             Module::System => "system",
             Module::Keyboard => "keyboard",
             Module::Mouse => "mouse",
@@ -127,6 +132,7 @@ pub(crate) struct App {
     pub(crate) monitor: Monitor,
     pub(crate) docker: Docker,
     pub(crate) vms: crate::modules::vms::Vms,
+    pub(crate) services: crate::modules::services::Services,
     pub(crate) repos: Repos,
     pub(crate) tools: Tools,
     pub(crate) system: System,
@@ -174,6 +180,7 @@ impl App {
         let monitor = Monitor::new(ctx.clone());
         let docker = Docker::new(ctx.clone());
         let mut vms = crate::modules::vms::Vms::new(ctx.clone());
+        let services = crate::modules::services::Services::new(ctx.clone());
         vms.backup_dir = settings.vm_backup_dir.clone();
         let mut repos = Repos::new(ctx.clone(), settings.repos_root.clone());
         repos.github.orgs = settings.github_orgs.clone();
@@ -194,6 +201,7 @@ impl App {
             monitor,
             docker,
             vms,
+            services,
             repos,
             tools,
             system,
@@ -336,6 +344,7 @@ impl App {
                 Module::Monitor | Module::Settings => {}
                 Module::Docker => self.docker.refresh(),
                 Module::Vms => self.vms.refresh(),
+                Module::Services => self.services.refresh(),
                 Module::Keyboard => self.keyboard.refresh(),
                 Module::Mouse => self.mouse.refresh(),
                 Module::Rgb => self.rgb.refresh(),
@@ -412,6 +421,7 @@ impl App {
             Module::GitHub => self.show_github,
             Module::Docker => self.show_docker,
             Module::Vms => self.show_vms,
+            Module::Services => true,
             Module::Mouse => self.mouse.is_present(),
             _ => true,
         }
@@ -430,6 +440,7 @@ impl App {
         let docker = self.module == Module::Docker || (self.palette_open && self.show_docker);
         self.docker.set_active(visible && docker);
         self.vms.set_active(visible && self.module == Module::Vms);
+        self.services.set_active(visible && self.module == Module::Services);
     }
 
     /// Painel Ctrl+K: monta as entradas de cada módulo e aplica a escolhida.

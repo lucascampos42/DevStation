@@ -296,6 +296,7 @@ impl App {
                     Module::Repos => self.repos.ui(ui),
                     Module::GitHub => self.repos.github.ui(ui),
                     Module::History => self.history.ui(ui),
+                    Module::Services => self.services.ui(ui),
                 }
                 crate::ui::widgets::edge_shadow(ui.painter(), rect);
             });
@@ -702,6 +703,11 @@ fn module_icon(painter: &egui::Painter, c: egui::Pos2, module: Module, color: Co
             painter.circle_stroke(c, 7.0, stroke);
             painter.line_segment([c, egui::pos2(c.x, c.y - 4.0)], stroke);
             painter.line_segment([c, egui::pos2(c.x + 3.0, c.y + 1.5)], stroke);
+        }
+        Module::Services => {
+            // Engrenagem/servidor: serviços.
+            painter.circle_stroke(c, 6.0, stroke);
+            painter.circle_stroke(c, 2.2, stroke);
         }
     }
 }

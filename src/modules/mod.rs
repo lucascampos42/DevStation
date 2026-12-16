@@ -12,6 +12,7 @@ pub(crate) mod monitor;
 pub(crate) mod mouse;
 pub(crate) mod repos;
 pub(crate) mod rgb;
+pub(crate) mod services;
 pub(crate) mod system;
 pub(crate) mod tools;
 pub(crate) mod vms;
