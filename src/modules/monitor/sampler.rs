@@ -243,6 +243,7 @@ fn collect(
             .filter_map(|component| {
                 component
                     .temperature()
+                    .filter(|temperature| plausible_temp(*temperature))
                     .map(|temperature| (component.label().to_string(), temperature))
             })
             .collect()
@@ -307,6 +308,13 @@ fn collect_procs(sys: &System) -> Vec<ProcInfo> {
         .collect();
     procs.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
     procs
+}
+
+/// Sensores desconectados dos Super I/O (AUXTIN, por exemplo) devolvem 127 °C,
+/// o valor sentinela 0x7F. Nenhuma peça viva chega a 125 °C: descarta a leitura
+/// para não poluir a lista nem disparar "Temperatura alta".
+fn plausible_temp(temperature: f32) -> bool {
+    temperature.is_finite() && temperature < 125.0
 }
 
 /// Até 60 por CPU e até 20 por memória, sem repetir PID.
@@ -568,6 +576,15 @@ mod tests {
         assert!(ids.contains(&0));
         assert!(ids.contains(&100));
         assert!(ids.len() <= 81);
+    }
+
+    #[test]
+    fn ignores_ghost_temperature_readings() {
+        assert!(plausible_temp(42.0));
+        assert!(plausible_temp(90.0));
+        assert!(!plausible_temp(125.0));
+        assert!(!plausible_temp(127.0));
+        assert!(!plausible_temp(f32::NAN));
     }
 
     #[test]
