@@ -76,20 +76,20 @@ impl Services {
         let u = self.units.clone();
         let c = self.ctx.clone();
         std::thread::spawn(move || {
-            if let Ok(mut list) = u.lock() {
-                if let Some(item) = list.iter_mut().find(|x| x.unit == unit) {
-                    item.busy = true;
-                }
+            if let Ok(mut list) = u.lock()
+                && let Some(item) = list.iter_mut().find(|x| x.unit == unit)
+            {
+                item.busy = true;
             }
             c.request_repaint();
             let _ = Command::new("systemctl")
                 .args(["--user", action, unit])
                 .status();
             refresh_all(&u);
-            if let Ok(mut list) = u.lock() {
-                if let Some(item) = list.iter_mut().find(|x| x.unit == unit) {
-                    item.busy = false;
-                }
+            if let Ok(mut list) = u.lock()
+                && let Some(item) = list.iter_mut().find(|x| x.unit == unit)
+            {
+                item.busy = false;
             }
             c.request_repaint();
         });
@@ -100,10 +100,10 @@ impl Services {
         let c = self.ctx.clone();
         let msg = self.update_msg.clone();
         std::thread::spawn(move || {
-            if let Ok(mut list) = u.lock() {
-                if let Some(item) = list.iter_mut().find(|x| x.unit == "palworld.service") {
-                    item.busy = true;
-                }
+            if let Ok(mut list) = u.lock()
+                && let Some(item) = list.iter_mut().find(|x| x.unit == "palworld.service")
+            {
+                item.busy = true;
             }
             if let Ok(mut m) = msg.lock() {
                 *m = "Parando Palworld e atualizando via steamcmd...".to_string();
@@ -133,7 +133,10 @@ impl Services {
                 Ok(o) => format!(
                     "steamcmd terminou com erro ({}): {}",
                     o.status,
-                    String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")
+                    String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .last()
+                        .unwrap_or("")
                 ),
                 Err(e) => format!("Falha ao executar steamcmd: {e}"),
             };
@@ -142,10 +145,10 @@ impl Services {
                 *m = result_text;
             }
             refresh_all(&u);
-            if let Ok(mut list) = u.lock() {
-                if let Some(item) = list.iter_mut().find(|x| x.unit == "palworld.service") {
-                    item.busy = false;
-                }
+            if let Ok(mut list) = u.lock()
+                && let Some(item) = list.iter_mut().find(|x| x.unit == "palworld.service")
+            {
+                item.busy = false;
             }
             c.request_repaint();
         });
@@ -155,7 +158,11 @@ impl Services {
         use crate::ui::widgets;
 
         let list = self.units.lock().map(|g| g.clone()).unwrap_or_default();
-        let msg = self.update_msg.lock().map(|g| g.clone()).unwrap_or_default();
+        let msg = self
+            .update_msg
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
         widgets::section_title(ui, "SERVIÇOS LOCAIS");
         if !msg.is_empty() {
@@ -258,12 +265,12 @@ fn refresh_all(units: &Arc<Mutex<Vec<UnitStatus>>>) {
                     sub = v.to_string();
                 } else if let Some(v) = line.strip_prefix("MainPID=") {
                     pid = v.to_string();
-                } else if let Some(v) = line.strip_prefix("MemoryCurrent=") {
-                    if let Ok(bytes) = v.parse::<u64>() {
-                        if bytes > 0 && bytes < u64::MAX {
-                            mem = format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0));
-                        }
-                    }
+                } else if let Some(v) = line.strip_prefix("MemoryCurrent=")
+                    && let Ok(bytes) = v.parse::<u64>()
+                    && bytes > 0
+                    && bytes < u64::MAX
+                {
+                    mem = format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0));
                 }
             }
             if !sub.is_empty() {
@@ -272,19 +279,28 @@ fn refresh_all(units: &Arc<Mutex<Vec<UnitStatus>>>) {
         }
 
         let logs = Command::new("journalctl")
-            .args(["--user", "-u", unit, "-n", "12", "--no-pager", "-o", "short-iso"])
+            .args([
+                "--user",
+                "-u",
+                unit,
+                "-n",
+                "12",
+                "--no-pager",
+                "-o",
+                "short-iso",
+            ])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
 
-        if let Ok(mut list) = units.lock() {
-            if let Some(item) = list.iter_mut().find(|x| x.unit == unit) {
-                item.active = active;
-                item.state_text = state_text;
-                item.pid = pid;
-                item.mem = mem;
-                item.logs = logs;
-            }
+        if let Ok(mut list) = units.lock()
+            && let Some(item) = list.iter_mut().find(|x| x.unit == unit)
+        {
+            item.active = active;
+            item.state_text = state_text;
+            item.pid = pid;
+            item.mem = mem;
+            item.logs = logs;
         }
     }
 }
