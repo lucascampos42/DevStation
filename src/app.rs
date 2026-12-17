@@ -13,7 +13,7 @@ use crate::modules::tools::Tools;
 use crate::{settings, theme};
 
 /// Módulo aberto no rail esquerdo.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Module {
     Monitor,
     Docker,
@@ -35,30 +35,42 @@ pub(crate) enum Module {
 
 impl Module {
     /// Sistema (pacman, flatpak, journal, systemd), VMs (libvirt) e Mouse (USB direto) só existem no Linux.
+    /// Ordem do menu: visão geral, serviços e dev, periféricos, histórico.
     #[cfg(target_os = "linux")]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
         Module::System,
-        Module::Keyboard,
-        Module::Mouse,
-        Module::Rgb,
+        Module::Services,
         Module::Repos,
         Module::GitHub,
         Module::Docker,
-        Module::History,
         Module::Vms,
-        Module::Services,
+        Module::Keyboard,
+        Module::Mouse,
+        Module::Rgb,
+        Module::History,
     ];
     #[cfg(not(target_os = "linux"))]
     pub(crate) const ALL: &[Module] = &[
         Module::Monitor,
-        Module::Keyboard,
-        Module::Rgb,
         Module::Repos,
         Module::GitHub,
         Module::Docker,
+        Module::Keyboard,
+        Module::Rgb,
         Module::History,
     ];
+
+    /// Bloco do menu em que o módulo fica, para separar com uma linha.
+    pub(crate) fn group(self) -> u8 {
+        match self {
+            Module::Monitor | Module::System | Module::Services => 0,
+            Module::Repos | Module::GitHub | Module::Docker | Module::Vms => 1,
+            Module::Keyboard | Module::Mouse | Module::Rgb => 2,
+            Module::History => 3,
+            Module::Settings => 4,
+        }
+    }
 
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -159,9 +171,8 @@ pub(crate) struct App {
     last_save: Instant,
     /// `ask`, `minimize` ou `quit`; mudável em Configurações.
     pub(crate) close_action: String,
-    pub(crate) show_github: bool,
-    pub(crate) show_docker: bool,
-    pub(crate) show_vms: bool,
+    /// Chaves dos módulos que a pessoa escondeu no menu lateral.
+    pub(crate) hidden_modules: Vec<String>,
     close_prompt: bool,
     close_remember: bool,
     /// Fechar de verdade, sem perguntar de novo.
@@ -227,9 +238,7 @@ impl App {
             palette_query: String::new(),
             palette_focus: false,
             close_action: settings.close_action.clone(),
-            show_github: settings.show_github,
-            show_docker: settings.show_docker,
-            show_vms: settings.show_vms,
+            hidden_modules: settings.hidden_modules.clone(),
             close_prompt: false,
             close_remember: false,
             quitting: false,
@@ -282,9 +291,7 @@ impl App {
             vm_backup_dir: self.vms.backup_dir.clone(),
             system_titlebar: self.system_titlebar,
             close_action: self.close_action.clone(),
-            show_github: self.show_github,
-            show_docker: self.show_docker,
-            show_vms: self.show_vms,
+            hidden_modules: self.hidden_modules.clone(),
             rgb: self.rgb.saved.clone(),
             mouse_buttons: self.mouse.saved,
         }
@@ -329,10 +336,9 @@ impl App {
         if let Some(module) = DIGITS
             .iter()
             .position(|key| self.ctx.input(|i| i.key_pressed(*key)))
-            .and_then(|index| Module::ALL.get(index))
-            .filter(|module| self.shows(**module))
+            .and_then(|index| self.visible_modules().get(index).copied())
         {
-            self.module = *module;
+            self.module = module;
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
             self.module = Module::Settings;
         } else if self.ctx.input(|i| i.key_pressed(egui::Key::K)) {
@@ -403,9 +409,16 @@ impl eframe::App for App {
         self.watch_alerts();
         self.watch_update();
         self.rgb.restore();
-        if self.module == Module::Mouse && !self.shows(Module::Mouse) {
-            self.mouse.forget();
-            self.module = Module::Monitor;
+        // Módulo escondido (ou mouse desligado) não pode ficar aberto.
+        if self.module != Module::Settings && !self.shows(self.module) {
+            if self.module == Module::Mouse {
+                self.mouse.forget();
+            }
+            self.module = self
+                .visible_modules()
+                .first()
+                .copied()
+                .unwrap_or(Module::Settings);
         }
     }
 
@@ -415,16 +428,21 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// O módulo aparece no menu? Docker, GitHub e VMs podem ser desligados; Mouse só com um compatível ligado.
+    /// Qualquer módulo pode ser escondido; Mouse ainda some sem aparelho ligado.
     pub(crate) fn shows(&self, module: Module) -> bool {
-        match module {
-            Module::GitHub => self.show_github,
-            Module::Docker => self.show_docker,
-            Module::Vms => self.show_vms,
-            Module::Services => true,
-            Module::Mouse => self.mouse.is_present(),
-            _ => true,
+        if module == Module::Settings || self.hidden_modules.iter().any(|key| key == module.key()) {
+            return false;
         }
+        module != Module::Mouse || self.mouse.is_present()
+    }
+
+    /// Módulos do menu, na ordem em que aparecem e com os escondidos de fora.
+    pub(crate) fn visible_modules(&self) -> Vec<Module> {
+        Module::ALL
+            .iter()
+            .copied()
+            .filter(|module| self.shows(*module))
+            .collect()
     }
 
     /// Só consulta com frequência o que está na tela.
@@ -437,10 +455,12 @@ impl App {
             3_000
         });
         // O Ctrl+K também lista os containers.
-        let docker = self.module == Module::Docker || (self.palette_open && self.show_docker);
+        let docker =
+            self.module == Module::Docker || (self.palette_open && self.shows(Module::Docker));
         self.docker.set_active(visible && docker);
         self.vms.set_active(visible && self.module == Module::Vms);
-        self.services.set_active(visible && self.module == Module::Services);
+        self.services
+            .set_active(visible && self.module == Module::Services);
     }
 
     /// Painel Ctrl+K: monta as entradas de cada módulo e aplica a escolhida.
@@ -448,10 +468,9 @@ impl App {
         if !self.palette_open {
             return;
         }
-        let mut items: Vec<crate::ui::palette::Item> = Module::ALL
-            .iter()
-            .copied()
-            .filter(|module| self.shows(*module))
+        let mut items: Vec<crate::ui::palette::Item> = self
+            .visible_modules()
+            .into_iter()
             .map(|module| crate::ui::palette::Item {
                 label: module.title().to_string(),
                 detail: module.hint().to_string(),
@@ -465,7 +484,7 @@ impl App {
                 action: crate::ui::palette::Action::Repo(repo.path),
             });
         }
-        let containers = if self.show_docker {
+        let containers = if self.shows(Module::Docker) {
             self.docker.entries()
         } else {
             Vec::new()
@@ -788,6 +807,30 @@ pub(crate) fn theme_preference(key: &str) -> egui::ThemePreference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_groups_modules_in_blocks() {
+        assert!(
+            Module::ALL
+                .windows(2)
+                .all(|pair| pair[0].group() <= pair[1].group())
+        );
+    }
+
+    #[test]
+    fn hidden_modules_leave_the_menu() {
+        let ctx = egui::Context::default();
+        let settings = settings::Settings {
+            hidden_modules: vec!["github".to_string(), "docker".to_string()],
+            ..Default::default()
+        };
+        let app = App::new(&ctx, settings);
+        let visible = app.visible_modules();
+        assert!(!visible.contains(&Module::GitHub));
+        assert!(!visible.contains(&Module::Docker));
+        assert!(visible.contains(&Module::Repos));
+        assert_eq!(visible[0], Module::Monitor);
+    }
 
     #[test]
     fn new_window_gets_whole_textures() {

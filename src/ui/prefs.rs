@@ -3,7 +3,7 @@
 use eframe::egui;
 use egui::{Frame, Margin, RichText, Stroke, Ui};
 
-use crate::app::App;
+use crate::app::{App, Module};
 use crate::theme;
 use crate::ui::widgets::section_title;
 
@@ -149,11 +149,35 @@ impl App {
                                 .color(theme::faint()),
                             );
                         });
-                        section(ui, "Menus de desenvolvimento", |ui| {
-                            ui.checkbox(&mut self.show_github, "GitHub");
-                            ui.checkbox(&mut self.show_docker, "Docker");
-                            #[cfg(target_os = "linux")]
-                            ui.checkbox(&mut self.show_vms, "Máquinas virtuais (VMs)");
+                        section(ui, "Módulos do menu", |ui| {
+                            ui.label(
+                                RichText::new("Escolha o que aparece no menu lateral.")
+                                    .color(theme::dim()),
+                            );
+                            for module in Module::ALL.iter().copied() {
+                                let key = module.key();
+                                let mut visible =
+                                    !self.hidden_modules.iter().any(|hidden| hidden == key);
+                                if ui.checkbox(&mut visible, module.title()).changed() {
+                                    if visible {
+                                        self.hidden_modules.retain(|hidden| hidden != key);
+                                    } else {
+                                        if !self.hidden_modules.iter().any(|hidden| hidden == key) {
+                                            self.hidden_modules.push(key.to_string());
+                                        }
+                                        if self.module == module {
+                                            self.module = Module::Monitor;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.label(
+                                RichText::new(
+                                    "O Mouse só entra no menu quando um modelo compatível está ligado.",
+                                )
+                                .font(theme::ui(11.0))
+                                .color(theme::faint()),
+                            );
                         });
                         section(ui, "Idioma", |ui| {
                             ui.label(

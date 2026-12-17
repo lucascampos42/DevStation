@@ -48,12 +48,8 @@ pub struct Settings {
     pub rgb: crate::modules::rgb::Saved,
     /// Função dos botões gravada no mouse, que não deixa ler de volta.
     pub mouse_buttons: Option<crate::modules::mouse::Buttons>,
-    /// Exibe o módulo GitHub no menu lateral.
-    pub show_github: bool,
-    /// Exibe o módulo Docker no menu lateral.
-    pub show_docker: bool,
-    /// Exibe o módulo Máquinas virtuais no menu lateral (apenas Linux).
-    pub show_vms: bool,
+    /// Chaves dos módulos escondidos no menu lateral (ex.: `github`, `vms`).
+    pub hidden_modules: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,9 +104,7 @@ impl Default for Settings {
             close_action: "ask".to_string(),
             rgb: Default::default(),
             mouse_buttons: None,
-            show_github: true,
-            show_docker: true,
-            show_vms: true,
+            hidden_modules: Vec::new(),
         }
     }
 }
@@ -123,11 +117,30 @@ impl Settings {
         let Ok(raw) = std::fs::read(&path) else {
             return Self::default();
         };
-        serde_json::from_slice(&raw).unwrap_or_else(|_| {
+        let mut settings: Self = serde_json::from_slice(&raw).unwrap_or_else(|_| {
             // O próximo salvamento troca o arquivo; guarda o original antes.
             let _ = std::fs::copy(&path, path.with_extension("json.bad"));
             Self::default()
-        })
+        });
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            settings.migrate_legacy_menu(&value);
+        }
+        settings
+    }
+
+    /// Antes havia três chaves fixas; mantém o que a pessoa tinha desligado.
+    fn migrate_legacy_menu(&mut self, value: &serde_json::Value) {
+        for (key, legacy) in [
+            ("github", "show_github"),
+            ("docker", "show_docker"),
+            ("vms", "show_vms"),
+        ] {
+            if value.get(legacy).and_then(|flag| flag.as_bool()) == Some(false)
+                && !self.hidden_modules.iter().any(|hidden| hidden == key)
+            {
+                self.hidden_modules.push(key.to_string());
+            }
+        }
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -155,6 +168,15 @@ mod tests {
     use super::Settings;
 
     #[test]
+    fn legacy_menu_toggles_become_hidden_modules() {
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"show_docker":false,"show_github":true}"#).unwrap();
+        let mut settings = Settings::default();
+        settings.migrate_legacy_menu(&value);
+        assert_eq!(settings.hidden_modules, vec!["docker".to_string()]);
+    }
+
+    #[test]
     fn round_trips_and_fills_missing_fields() {
         let settings = Settings {
             theme: "light".to_string(),
@@ -179,9 +201,7 @@ mod tests {
             close_action: "minimize".to_string(),
             rgb: Default::default(),
             mouse_buttons: Some([[1, 0, 0xF0, 0]; 16]),
-            show_github: true,
-            show_docker: true,
-            show_vms: true,
+            hidden_modules: vec!["docker".to_string()],
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);

@@ -40,16 +40,14 @@ impl App {
                         self.rail_expanded = !self.rail_expanded;
                     }
                     ui.add_space(12.0);
-                    // Dez módulos e Configurações só cabem na altura mínima da janela mais juntos.
+                    // Os módulos e Configurações só cabem na altura mínima da janela mais juntos.
                     if ui.available_height() < 570.0 {
                         ui.spacing_mut().item_spacing.y = 0.0;
                     }
-                    for (index, module) in Module::ALL.iter().copied().enumerate() {
-                        if !self.shows(module) {
-                            continue;
-                        }
-                        // Separa sistema/periféricos de desenvolvimento, e VMs em bloco próprio.
-                        if module == Module::Repos || module == Module::Vms {
+                    let mut group = None;
+                    for (index, module) in self.visible_modules().into_iter().enumerate() {
+                        // Linha entre visão geral, desenvolvimento, periféricos e histórico.
+                        if group.is_some_and(|current| current != module.group()) {
                             let (rect, _) = ui
                                 .allocate_exact_size(egui::vec2(inner * 0.55, 1.0), Sense::hover());
                             ui.painter().hline(
@@ -59,10 +57,17 @@ impl App {
                             );
                             ui.add_space(10.0);
                         }
+                        group = Some(module.group());
+                        // Ctrl+1…9 e Ctrl+0 valem para os dez primeiros módulos visíveis.
+                        let shortcut = if index < 10 {
+                            Some((index + 1) % 10)
+                        } else {
+                            None
+                        };
                         if module_button(
                             ui,
                             module,
-                            index,
+                            shortcut,
                             self.module == module,
                             show_labels,
                             label_alpha,
@@ -80,7 +85,7 @@ impl App {
                         if module_button(
                             ui,
                             Module::Settings,
-                            0,
+                            None,
                             self.module == Module::Settings,
                             show_labels,
                             label_alpha,
@@ -478,7 +483,7 @@ fn rail_toggle(ui: &mut Ui, expanded: bool, alpha: f32, width: f32) -> Response 
 fn module_button(
     ui: &mut Ui,
     module: Module,
-    index: usize,
+    shortcut: Option<usize>,
     active: bool,
     expanded: bool,
     alpha: f32,
@@ -487,15 +492,10 @@ fn module_button(
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if module == Module::Settings {
-            format!("{}\n{} · Ctrl+,", module.title(), module.hint())
-        } else {
-            format!(
-                "{}\n{} · Ctrl+{}",
-                module.title(),
-                module.hint(),
-                (index + 1) % 10
-            )
+        .on_hover_text(match (module, shortcut) {
+            (Module::Settings, _) => format!("{}\n{} · Ctrl+,", module.title(), module.hint()),
+            (_, Some(digit)) => format!("{}\n{} · Ctrl+{}", module.title(), module.hint(), digit),
+            (_, None) => format!("{}\n{}", module.title(), module.hint()),
         });
 
     let bg = if active {

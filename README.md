@@ -41,7 +41,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 
 ### Atalhos
 
-- `Ctrl+1` … `Ctrl+9` e `Ctrl+0`: abre os módulos, na ordem do menu
+- `Ctrl+1` … `Ctrl+9` e `Ctrl+0`: abre os dez primeiros módulos visíveis, na ordem do menu (Configurações é `Ctrl+,`)
 - `Ctrl+K`: busca global de módulo, repositório, container, conversa ou **trecho de código** no repositório aberto (`rg`; abre o arquivo no editor na linha)
 - `Ctrl+,`: abre Configurações (editor padrão, limiares e notificações)
 - `Ctrl+R`: relê os dados do módulo aberto
@@ -62,7 +62,7 @@ e nenhuma senha é guardada. Nenhum comando é montado como string de shell.
 cargo run
 ```
 
-Preferências (tema, tamanho da janela, último módulo e pasta de repositórios)
+Preferências (tema, tamanho da janela, módulos visíveis no menu, limiares de aviso e pasta de repositórios)
 ficam em `~/.local/share/devstation/settings.json`. O menu da esquerda mostra os
 nomes dos módulos e pode ser recolhido ao modo só de ícones pelo botão
 **Recolher**, no topo do menu. O módulo Histórico mantém as preferências próprias
